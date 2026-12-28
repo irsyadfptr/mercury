@@ -1,10 +1,13 @@
-// Client for the dev-server idx endpoints (idxPlugin.ts). Local only: the static build has no /api.
+// Client for the IDX API proxy (Vite dev server locally, Cloudflare Worker via VITE_IDX_API_URL in production).
 import { z } from 'zod'
 import type { FundamentalInput } from './fundamentals'
 import type { Bar } from './indicators'
 
-/** False in the deployed static build, where the idx CLI can't run. */
-export const IDX_AVAILABLE = import.meta.env.DEV
+const IDX_API_BASE = (import.meta.env.VITE_IDX_API_URL as string | undefined)?.trim().replace(/\/+$/, '') ?? ''
+
+/** True in dev (Vite middleware) or in static builds when VITE_IDX_API_URL points at the Cloudflare Worker proxy. */
+export const IDX_AVAILABLE = Boolean(IDX_API_BASE) || import.meta.env.DEV
+const idxUrl = (path: string) => `${IDX_API_BASE}${path}`
 
 const candle = z.object({
   time: z.string(),
@@ -35,15 +38,16 @@ export function parseHistory(json: unknown, intraday = false): { name?: string; 
 }
 
 async function getJson(url: string): Promise<unknown> {
-  const res = await fetch(url)
+  const res = await fetch(url).catch(() => null)
+  if (!res) throw new IdxFetchError('fetch-failed')
   const body: unknown = await res.json().catch(() => ({}))
   if (!res.ok) throw new IdxFetchError((body as { error?: IdxError }).error ?? 'idx-failed')
   return body
 }
 
-export const fetchHistory = async (symbol: string) => parseHistory(await getJson(`/api/idx/history?symbol=${encodeURIComponent(symbol)}`))
-/** One year of 1-hour bars (dev server only). */
-export const fetchHourly = async (symbol: string) => parseHistory(await getJson(`/api/idx/history1h?symbol=${encodeURIComponent(symbol)}`), true).bars
+export const fetchHistory = async (symbol: string) => parseHistory(await getJson(idxUrl(`/api/idx/history?symbol=${encodeURIComponent(symbol)}`)))
+/** One year of 1-hour bars. */
+export const fetchHourly = async (symbol: string) => parseHistory(await getJson(idxUrl(`/api/idx/history1h?symbol=${encodeURIComponent(symbol)}`)), true).bars
 
 const n = z.number().nullish().transform((v) => v ?? null)
 const fundamentals = z.object({
@@ -165,8 +169,9 @@ export function parseScreen(json: unknown): { universe: number; rows: Fundamenta
   }
 }
 
-export const fetchFundamentals = async (symbol: string) => parseFundamentals(await getJson(`/api/idx/fundamentals?symbol=${encodeURIComponent(symbol)}`))
+export const fetchFundamentals = async (symbol: string) =>
+  parseFundamentals(await getJson(idxUrl(`/api/idx/fundamentals?symbol=${encodeURIComponent(symbol)}`)))
 
 export const SCREENS = ['large', 'quality', 'value', 'dividend'] as const
 export type ScreenId = (typeof SCREENS)[number]
-export const fetchScreen = async (id: ScreenId) => parseScreen(await getJson(`/api/idx/screen?screen=${id}`))
+export const fetchScreen = async (id: ScreenId) => parseScreen(await getJson(idxUrl(`/api/idx/screen?screen=${id}`)))
