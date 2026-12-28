@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { AiError, buildMessages, explain, MAX_QUESTION, type AiMode, type ExplainError } from '@/ai/deepseek'
 import { Button } from '@/components/ui/button'
 import { Label, fieldClass } from '@/components/ui-bits'
@@ -20,16 +20,16 @@ export function Explain({ title, facts, extra, mode }: { title: string; facts: s
   const { t, lang } = useI18n()
   const key = useSettings((s) => s.deepseekKey)
   const cacheKey = `${mode ?? 'trader'}\n${lang}\n${title}\n${facts.join('\n')}`
-  const [state, setLocal] = useState<State>(() => replies.get(cacheKey) ?? { status: 'idle' })
+  const [local, setLocal] = useState<{ key: string; state: State }>(() => ({ key: cacheKey, state: replies.get(cacheKey) ?? { status: 'idle' } }))
   const [question, setQuestion] = useState('')
-  // A new check (or language) shows that one's reply, if any.
-  useEffect(() => setLocal(replies.get(cacheKey) ?? { status: 'idle' }), [cacheKey])
+  // A new check (or language) derives that key's cached reply directly without an effect.
+  const state = local.key === cacheKey ? local.state : (replies.get(cacheKey) ?? { status: 'idle' })
 
   if (!key) return <p className="text-xs text-text-muted">{t('ai.needKey')}</p>
 
   const setState = (s: State) => {
     if (s.status === 'done') replies.set(cacheKey, s)
-    setLocal(s)
+    setLocal({ key: cacheKey, state: s })
   }
   const run = async (q?: string) => {
     setState({ status: 'loading' })

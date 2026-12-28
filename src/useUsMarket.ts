@@ -88,7 +88,9 @@ export function useUsMarket() {
   useEffect(() => {
     // Only worth a call when something is priced in USD (or the rate is automatic and unknown).
     const wanted = hasUs || (hasUsd && !manual)
-    if (wanted && !(cache.at && Date.now() - cache.at < MIN_GAP_MS)) void refresh()
+    if (!wanted || (cache.at && Date.now() - cache.at < MIN_GAP_MS)) return
+    const id = setTimeout(() => void refresh(), 0)
+    return () => clearTimeout(id)
   }, [hasUs, hasUsd, manual, refresh])
 
   return { ...state, available: usAvailable(twelveKey), refresh }

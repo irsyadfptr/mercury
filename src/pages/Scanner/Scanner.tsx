@@ -356,12 +356,12 @@ const VARIANTS: { id: VariantId; stop?: number; mood?: boolean; opts: BacktestOp
   { id: 'noMacdMoodTrail', mood: true, opts: { requireMacd: false, trailAtr: TRAIL_ATR } },
 ]
 type RulesTestResult = { id: VariantId; bt: Backtest }[]
-const lastRulesTest: Partial<Record<ScanMarket, RulesTestResult>> = {}
+const lastRulesTest = new Map<ScanMarket, RulesTestResult>()
 
 /** Every setting variant backtested over every scanned ticker, trades pooled into one result per variant. */
 function RulesTest({ m, scan }: { m: Market; scan?: Scan }) {
   const { t, num } = useI18n()
-  const [result, setResult] = useState(lastRulesTest[m.id])
+  const [result, setResult] = useState(() => lastRulesTest.get(m.id))
   const [progress, setProgress] = useState<number>()
   const tickers = scan && !scan.running ? scan.rows.filter(isResult) : []
   const u = { u: m.listName }
@@ -381,7 +381,8 @@ function RulesTest({ m, scan }: { m: Market; scan?: Scan }) {
       }
     }
     const r = VARIANTS.map((v) => ({ id: v.id, bt: summarize(trades[v.id]) }))
-    setResult((lastRulesTest[m.id] = r))
+    lastRulesTest.set(m.id, r)
+    setResult(r)
     setProgress(undefined)
   }
 

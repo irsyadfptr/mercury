@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { PixelIcon } from '@/components/PixelIcon'
 import { Card, PixelTabs } from '@/components/ui-bits'
 import { EXCHANGE_CLASS, EXCHANGES, isTradeMarket, MARKET_CLASSES, scanMarketOf, type Exchange, type MarketPage, type TradeMarket } from '@/domain/markets'
 import { useI18n } from '@/i18n'
-import { Journal } from '@/pages/Journal/Journal'
-import { LongTerm } from '@/pages/LongTerm/LongTerm'
-import { Scanner } from '@/pages/Scanner/Scanner'
 import { routeParam } from '@/routes'
 import type { PixelIconName } from '@/types'
 import { Holdings } from './Holdings'
+
+// Heavy views (Scanner pulls in lightweight-charts, LongTerm and Journal have their own analysis trees) load on demand.
+const Scanner = lazy(() => import('@/pages/Scanner/Scanner').then((m) => ({ default: m.Scanner })))
+const LongTerm = lazy(() => import('@/pages/LongTerm/LongTerm').then((m) => ({ default: m.LongTerm })))
+const Journal = lazy(() => import('@/pages/Journal/Journal').then((m) => ({ default: m.Journal })))
 
 /** A traded market's sections: what you hold, the scanner, the fundamentals check, and its own journal. */
 const VIEWS = ['holdings', 'scan', 'score', 'journal'] as const
@@ -137,10 +139,12 @@ function TradeMarketPage({ market }: { market: TradeMarket }) {
           />
         </div>
       </Header>
-      {view === 'holdings' && <Holdings key={scan} market={market} classes={classes} />}
-      {view === 'scan' && <Scanner key={scan} market={scan} />}
-      {view === 'score' && <LongTerm key={scan} market={scan} />}
-      {view === 'journal' && <Journal key={scan} market={market} classes={classes} signals={scan} />}
+      <Suspense fallback={null}>
+        {view === 'holdings' && <Holdings key={scan} market={market} classes={classes} />}
+        {view === 'scan' && <Scanner key={scan} market={scan} />}
+        {view === 'score' && <LongTerm key={scan} market={scan} />}
+        {view === 'journal' && <Journal key={scan} market={market} classes={classes} signals={scan} />}
+      </Suspense>
     </>
   )
 }

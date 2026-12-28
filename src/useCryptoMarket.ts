@@ -76,7 +76,9 @@ export function useCryptoMarket() {
   }, [key, watched])
 
   useEffect(() => {
-    if (!(cache.at && Date.now() - cache.at < MIN_GAP_MS)) void refresh()
+    if (cache.at && Date.now() - cache.at < MIN_GAP_MS) return
+    const id = setTimeout(() => void refresh(), 0)
+    return () => clearTimeout(id)
   }, [refresh])
 
   return { ...state, hasKey: true, refresh }

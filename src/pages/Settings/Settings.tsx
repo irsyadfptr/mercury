@@ -72,14 +72,12 @@ export function Settings() {
 const CHECK_CARD: Record<SetupCheckId, string> = {
   backup: 'set-data',
   sync: 'set-data',
-  cgKey: 'set-keys',
   dsKey: 'set-keys',
   app: 'set-app',
 }
 const CHECK_ICON: Record<SetupCheckId, PixelIconName> = {
   backup: 'chest',
   sync: 'coin',
-  cgKey: 'tag',
   dsKey: 'bulb',
   app: 'gamepad',
 }
@@ -87,14 +85,13 @@ const CHECK_ICON: Record<SetupCheckId, PixelIconName> = {
 /** One chip per setup item: green when done, orange when it needs you; tapping one scrolls to its card. */
 function StatusRow({ sync }: { sync: SyncStatus }) {
   const { t } = useI18n()
-  const { lastExportAt, coingeckoKey, deepseekKey } = useSettings()
+  const { lastExportAt, deepseekKey } = useSettings()
   const install = useInstallState()
   const now = useNow()
   const checks = setupChecks({
     lastExportAt,
     now,
     sync,
-    cgKey: !!(coingeckoKey || ENV_KEY),
     dsKey: !!deepseekKey,
     install,
   })
@@ -364,7 +361,7 @@ function BreakerLimits() {
 function ApiKeys() {
   const { t } = useI18n()
   const { coingeckoKey, deepseekKey, twelveDataKey, set } = useSettings()
-  const source = coingeckoKey ? 'set.keyActive' : ENV_KEY ? 'set.keyFromEnv' : 'set.keyMissing'
+  const source = coingeckoKey ? 'set.keyActive' : ENV_KEY ? 'set.keyFromEnv' : 'set.keyOptional'
   return (
     <Card data-tone="purple">
       <CardTitle icon="tag">{t('set.keys')}</CardTitle>
@@ -388,7 +385,7 @@ function ApiKeys() {
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <Label className="text-text">{t('set.us')}</Label>
-            <Label>{t(twelveDataKey ? 'set.keyActive' : US_LOCAL ? 'set.usLocal' : 'set.keyMissing')}</Label>
+            <Label>{t(twelveDataKey ? 'set.keyActive' : US_LOCAL ? 'set.usLocal' : 'set.keyOptional')}</Label>
           </div>
           <Field label={t('set.tdKey')} hint={t('set.tdKeyHint')}>
             <input

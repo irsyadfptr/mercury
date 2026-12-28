@@ -65,7 +65,9 @@ export function useSheetSync(): SheetSync {
 
   // Sync on mount, whenever cashflow is queued, edited or deleted, and after portfolio edits.
   useEffect(() => {
-    if (currentToken()) sync()
+    if (!currentToken()) return
+    const id = setTimeout(() => sync(), 0)
+    return () => clearTimeout(id)
   }, [sync, pendingCount, deletedCount, edited, portfolioChangedAt])
 
   // Token ran out (~1 h): the next tap anywhere reconnects. The popup needs a tap, and Google closes it by itself
