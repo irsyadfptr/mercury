@@ -1,8 +1,6 @@
-// US stocks and ETFs. Two sources (NOTES.md "US stocks"):
-// - Yahoo Finance through the dev server (usPlugin.ts): no key, prices and fundamentals, local only.
-// - Twelve Data from the browser with the user's own key (BYOK): prices, daily and hourly bars and USD/IDR; works on
-//   the deployed site. Free plan: 8 calls a minute, 800 a day, so calls queue (see `throttle`).
-// Locally Yahoo is tried first and Twelve Data is the fallback; deployed, only Twelve Data.
+// US stocks and ETFs. Two sources:
+// - Yahoo Finance through the proxy (Vite dev server locally, Cloudflare Worker via VITE_IDX_API_URL in production): no key, prices, charts and fundamentals.
+// - Twelve Data from the browser with the user's own key (BYOK): fallback if no proxy URL is configured.
 import { z } from 'zod'
 import { useSettings } from '@/settings'
 import type { FundamentalRow } from './idx'
@@ -12,10 +10,13 @@ import { toUs4h, usDayOf } from './usTime'
 
 export { toUs4h, usDayOf }
 
-/** The dev server's Yahoo proxy exists (not in the static build). */
-export const US_LOCAL = import.meta.env.DEV
+const US_API_BASE = (import.meta.env.VITE_IDX_API_URL as string | undefined)?.trim().replace(/\/+$/, '') ?? ''
+const usUrl = (path: string) => `${US_API_BASE}${path}`
+
+/** True in dev (Vite middleware) or in static builds when VITE_IDX_API_URL points at the Cloudflare Worker proxy. */
+export const US_LOCAL = Boolean(US_API_BASE) || import.meta.env.DEV
 const twelveKey = () => useSettings.getState().twelveDataKey || undefined
-/** US prices can be fetched: locally always, deployed with a Twelve Data key. */
+/** US prices can be fetched via the proxy (dev or Cloudflare Worker) or with a Twelve Data key. */
 export const usAvailable = (key = twelveKey()) => US_LOCAL || !!key
 
 /** A US ticker or ETF: 1–5 letters, a class share as BRK.B. */
@@ -67,7 +68,7 @@ export function parseYahooChart(json: unknown, intraday = false): { name?: strin
 }
 
 async function local(path: string): Promise<unknown> {
-  const res = await fetch(path).catch(() => undefined)
+  const res = await fetch(usUrl(path)).catch(() => undefined)
   if (!res) throw new IdxFetchError('fetch-failed')
   const body: unknown = await res.json().catch(() => ({}))
   if (!res.ok) throw new IdxFetchError((body as { error?: 'not-found' | 'bad-symbol' | 'rate-limited' }).error ?? 'fetch-failed')
@@ -202,21 +203,25 @@ export async function fetchUsHourly(symbol: string): Promise<Bar[]> {
   )
 }
 
-/** Latest price per symbol (USD). Unknown symbols are left out. */
+/** Latest price per symbol (USD). Uses Yahoo regularMarketPrice when present, falling back to last bar close. */
 export async function fetchUsPrices(symbols: readonly string[]): Promise<Record<string, number>> {
   const list = [...new Set(symbols.filter((s) => US_SYMBOL.test(s)))]
   if (!list.length) return {}
   return either(
     async () => {
       const out: Record<string, number> = {}
-      for (const s of list) {
-        try {
-          const last = parseYahooChart(await yahoo(s, 'quote')).bars.at(-1)
-          if (last) out[s] = last.close
-        } catch {
-          // One unknown ticker doesn't stop the others.
-        }
-      }
+      await Promise.all(
+        list.map(async (s) => {
+          try {
+            const rawJson = await yahoo(s, 'quote')
+            const metaPrice = yahooChart.parse(rawJson).chart.result?.[0]?.meta.regularMarketPrice
+            const price = metaPrice != null && Number.isFinite(metaPrice) ? metaPrice : parseYahooChart(rawJson).bars.at(-1)?.close
+            if (price !== undefined) out[s] = price
+          } catch {
+            // One unknown ticker doesn't stop the others.
+          }
+        }),
+      )
       return out
     },
     // Twelve Data charts one credit per symbol, so a batch counts against the minute's eight; split to stay inside.

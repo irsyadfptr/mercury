@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseKlines } from './binance'
+import { parseBinanceTickers, parseKlines } from './binance'
 import { checkSetup, CRYPTO_RULES, roundTo } from './indicators'
 
 describe('parseKlines', () => {
@@ -31,5 +31,22 @@ describe('crypto rounding', () => {
     expect(c.stop).toBeLessThan(c.entry)
     expect(c.buyZone!.low).toBeGreaterThan(0.5)
     expect(String(c.target2).length).toBeLessThan(10)
+  })
+})
+
+describe('parseBinanceTickers', () => {
+  it('maps USDT pairs to lowercase coins with optional IDR conversion', () => {
+    const out = parseBinanceTickers(
+      [
+        { symbol: 'BTCUSDT', lastPrice: '95000.5', priceChangePercent: '2.35' },
+        { symbol: 'PAXGUSDT', lastPrice: '2700', priceChangePercent: '-0.4' },
+        { symbol: 'ETHBTC', lastPrice: '0.03', priceChangePercent: '1.0' },
+      ],
+      16000,
+    )
+    expect(out).toEqual({
+      btc: { usd: 95000.5, idr: 95000.5 * 16000, usd_24h_change: 2.35 },
+      paxg: { usd: 2700, idr: 2700 * 16000, usd_24h_change: -0.4 },
+    })
   })
 })

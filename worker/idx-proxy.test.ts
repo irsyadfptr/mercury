@@ -118,4 +118,19 @@ describe('idx-proxy', () => {
     expect(r502.status).toBe(502)
     expect(await r502.json()).toEqual({ error: 'idx-failed', code: 503 })
   })
+
+  it('proxies US Yahoo chart requests and validates symbol & kind', async () => {
+    const bad = await handleIdxRequest(new Request('https://proxy.example/api/us/chart?symbol=AAPL&kind=hack'))
+    expect(bad.status).toBe(400)
+
+    const payload = { chart: { result: [{ meta: { symbol: 'AAPL', regularMarketPrice: 250 } }] } }
+    const { fn, calls } = mockFetch({
+      'https://query1.finance.yahoo.com/v8/finance/chart/AAPL?range=5d&interval=1d&includePrePost=false': { body: payload },
+    })
+    const res = await handleIdxRequest(new Request('https://proxy.example/api/us/chart?symbol=AAPL&kind=quote'), { fetch: fn })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    expect(await res.json()).toEqual(payload)
+    expect(calls).toHaveLength(1)
+  })
 })

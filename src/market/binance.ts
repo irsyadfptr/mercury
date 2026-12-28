@@ -1,5 +1,6 @@
 // Binance public market data: daily crypto candles in USDT. No key, and callable from the browser, so it works on the deployed site too.
 import { z } from 'zod'
+import type { CryptoPrices } from './coingecko'
 import { IdxFetchError } from './idx'
 import type { Bar } from './indicators'
 
@@ -65,4 +66,73 @@ export async function fetchCryptoClosed(coin: string, interval: '1h' | '4h', pag
     if (page.length < 1000) break
   }
   return out
+}
+
+const ticker24 = z.object({
+  symbol: z.string(),
+  lastPrice: z.string(),
+  priceChangePercent: z.string(),
+})
+
+const STABLES = new Set(['USDT', 'USDC'])
+
+/** Pure: Binance 24hr ticker rows → CryptoPrices keyed by lowercase coin symbol. */
+export function parseBinanceTickers(rows: readonly z.infer<typeof ticker24>[], usdIdr?: number): CryptoPrices {
+  const out: CryptoPrices = {}
+  for (const r of rows) {
+    if (!r.symbol.endsWith('USDT')) continue
+    const coin = r.symbol.slice(0, -4).toLowerCase()
+    const usd = Number(r.lastPrice)
+    const ch = Number(r.priceChangePercent)
+    if (!Number.isFinite(usd) || usd < 0) continue
+    out[coin] = {
+      usd,
+      ...(usdIdr != null && Number.isFinite(usdIdr) && usdIdr > 0 ? { idr: usd * usdIdr } : {}),
+      ...(Number.isFinite(ch) ? { usd_24h_change: ch } : {}),
+    }
+  }
+  return out
+}
+
+/**
+ * Live crypto & PAXG spot prices from Binance public market data (no API key, CORS-open).
+ * Tries one batch call first; if an unlisted symbol causes a 400, falls back to per-symbol requests so listed coins still succeed.
+ */
+export async function fetchBinancePrices(symbols: readonly string[], usdIdr?: number): Promise<CryptoPrices> {
+  const out: CryptoPrices = {}
+  const pairs: string[] = []
+  for (const raw of symbols) {
+    const upper = raw.trim().toUpperCase()
+    if (!upper) continue
+    if (STABLES.has(upper)) {
+      out[upper.toLowerCase()] = {
+        usd: 1,
+        ...(usdIdr != null && Number.isFinite(usdIdr) && usdIdr > 0 ? { idr: usdIdr } : {}),
+        usd_24h_change: 0,
+      }
+      continue
+    }
+    if (COIN.test(upper)) pairs.push(`${upper}USDT`)
+  }
+  const uniquePairs = [...new Set(pairs)]
+  if (!uniquePairs.length) return out
+
+  const batchRes = await fetch(`${BASE}/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(uniquePairs))}`).catch(() => undefined)
+  if (batchRes?.ok) {
+    const rows = z.array(ticker24).parse(await batchRes.json())
+    return { ...out, ...parseBinanceTickers(rows, usdIdr) }
+  }
+  if (batchRes && batchRes.status !== 400) throw new Error(`Binance ${batchRes.status}`)
+
+  // Batch rejected (likely one symbol isn't listed on Binance) or failed: query each pair independently.
+  const settled = await Promise.allSettled(
+    uniquePairs.map(async (pair) => {
+      const res = await fetch(`${BASE}/ticker/24hr?symbol=${encodeURIComponent(pair)}`)
+      if (!res.ok) return null
+      return ticker24.parse(await res.json())
+    }),
+  )
+  const rows = settled.flatMap((s) => (s.status === 'fulfilled' && s.value ? [s.value] : []))
+  if (!rows.length && !Object.keys(out).length) throw new Error('Binance fetch failed')
+  return { ...out, ...parseBinanceTickers(rows, usdIdr) }
 }

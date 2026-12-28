@@ -1,9 +1,9 @@
-// Shared HTTP proxy for IDX data via fzn0x/idx's hosted API (https://ihsg.midoriresearch.com/api/*).
-// Runs both as a Cloudflare Worker (for GitHub Pages / phone) and inside Vite's dev server (idxPlugin.ts).
+// Shared HTTP proxy for IDX (fzn0x/idx hosted API) and US stocks/ETFs (Yahoo Finance).
+// Runs both as a Cloudflare Worker (for GitHub Pages / phone) and inside Vite's dev server (idxPlugin.ts, usPlugin.ts).
 
 const DEFAULT_UPSTREAM = 'https://ihsg.midoriresearch.com'
 // A 4-letter IDX ticker, or ^JKSE (IHSG on Yahoo).
-const SYMBOL = /^(?:[A-Z]{4}|\^JKSE)$/
+const IDX_SYMBOL = /^(?:[A-Z]{4}|\^JKSE)$/
 
 // Fixed screens: the client sends only the key, so no user text reaches the upstream query.
 // The hosted ihsg.midoriresearch.com API caps max_fundamentals at 40.
@@ -15,6 +15,18 @@ const SCREENS: Record<string, string | undefined> = {
 }
 const SCREEN_FUNDAMENTALS = '40'
 
+// US stocks/ETFs via Yahoo Finance: a US ticker (AAPL, BRK-B), an index (^GSPC, ^VIX) or a currency pair (IDR=X).
+const US_SYMBOL = /^(?:\^?[A-Z]{1,5}(?:-[A-Z])?|[A-Z]{3}=X)$/
+const US_CHARTS: Record<string, { range: string; interval: string; events?: string }> = {
+  daily: { range: '5y', interval: '1d' },
+  hourly: { range: '1y', interval: '1h' },
+  dividends: { range: '10y', interval: '1mo', events: 'div' },
+  quote: { range: '5d', interval: '1d' },
+}
+const US_MODULES = 'price,summaryDetail,defaultKeyStatistics,financialData,assetProfile'
+const YAHOO_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+const US_CACHE_MS = 5 * 60_000
+
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
@@ -22,8 +34,10 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Max-Age': '86400',
 }
 
-// Per-isolate in-memory cache; cleared on restart.
-const cache = new Map<string, { stamp: string; body: string }>()
+// Per-isolate in-memory caches; cleared on restart.
+const idxCache = new Map<string, { stamp: string; body: string }>()
+const usCache = new Map<string, { at: number; body: string }>()
+let yahooSession: { cookie: string; crumb: string } | undefined
 
 // Cache key: the WIB date plus before/after 16:30, so a fetch during market hours is redone once the day's final bar exists.
 const wibStamp = () => {
@@ -44,18 +58,17 @@ const fail = (status: number, error: string, extra = {}): Reply => ({
   body: JSON.stringify({ error, ...extra }),
 })
 
-const jsonResponse = ({ status, body }: Reply, extra: Record<string, string> = {}) =>
+const jsonResponse = ({ status, body }: Reply, maxAge = 300) =>
   new Response(body, {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...CORS_HEADERS,
-      ...(status === 200 ? { 'Cache-Control': 'public, max-age=300' } : { 'Cache-Control': 'no-store' }),
-      ...extra,
+      ...(status === 200 ? { 'Cache-Control': `public, max-age=${maxAge}` } : { 'Cache-Control': 'no-store' }),
     },
   })
 
-async function fetchUpstream(
+async function fetchIdxUpstream(
   url: string,
   fetchImpl: typeof fetch,
   badParamError: 'bad-symbol' | 'bad-screen' = 'bad-symbol',
@@ -75,6 +88,67 @@ async function fetchUpstream(
   }
 }
 
+async function fetchYahoo(url: string, fetchImpl: typeof fetch, headers: Record<string, string> = {}): Promise<Reply> {
+  try {
+    const res = await fetchImpl(url, {
+      headers: { 'User-Agent': YAHOO_UA, ...headers },
+      signal: AbortSignal.timeout(30_000),
+    })
+    const body = await res.text()
+    if (res.status === 404) return fail(404, 'not-found')
+    if (res.status === 429) return fail(429, 'rate-limited')
+    if (!res.ok) return fail(502, 'fetch-failed')
+    return { status: 200, body }
+  } catch {
+    return fail(502, 'fetch-failed')
+  }
+}
+
+async function getYahooSession(fetchImpl: typeof fetch): Promise<typeof yahooSession> {
+  if (yahooSession) return yahooSession
+  const first = await fetchImpl('https://fc.yahoo.com', { headers: { 'User-Agent': YAHOO_UA }, redirect: 'manual' }).catch(() => undefined)
+  const rawCookies = first?.headers.getSetCookie?.() ?? []
+  const fallbackCookie = !rawCookies.length && first?.headers.get('set-cookie') ? [first.headers.get('set-cookie')!] : []
+  const cookie = [...rawCookies, ...fallbackCookie]
+    .map((c) => c.split(';')[0])
+    .filter(Boolean)
+    .join('; ')
+  if (!cookie) return undefined
+  const crumb = await fetchImpl('https://query1.finance.yahoo.com/v1/test/getcrumb', {
+    headers: { 'User-Agent': YAHOO_UA, Cookie: cookie },
+  })
+    .then((r) => (r.ok ? r.text() : ''))
+    .catch(() => '')
+  if (!crumb || crumb.includes('<')) return undefined
+  return (yahooSession = { cookie, crumb })
+}
+
+async function usChart(symbol: string, kind: string, fetchImpl: typeof fetch): Promise<Reply> {
+  const c = US_CHARTS[kind]
+  const q = new URLSearchParams({ range: c.range, interval: c.interval, includePrePost: 'false', ...(c.events ? { events: c.events } : {}) })
+  return fetchYahoo(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${q}`, fetchImpl)
+}
+
+async function usFundamentals(symbol: string, fetchImpl: typeof fetch): Promise<Reply> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const s = await getYahooSession(fetchImpl)
+    if (!s) return fail(502, 'fetch-failed')
+    const r = await fetchYahoo(
+      `https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=${US_MODULES}&crumb=${encodeURIComponent(s.crumb)}`,
+      fetchImpl,
+      { Cookie: s.cookie },
+    )
+    if (r.status === 502 && attempt === 0) {
+      yahooSession = undefined
+      continue
+    }
+    if (r.status !== 200) return r
+    const d = await usChart(symbol, 'dividends', fetchImpl)
+    return { status: 200, body: `{"summary":${r.body},"dividends":${d.status === 200 ? d.body : 'null'}}` }
+  }
+  return fail(502, 'fetch-failed')
+}
+
 export interface IdxProxyOptions {
   upstream?: string
   fetch?: typeof fetch
@@ -82,7 +156,9 @@ export interface IdxProxyOptions {
 }
 
 export function clearIdxCache() {
-  cache.clear()
+  idxCache.clear()
+  usCache.clear()
+  yahooSession = undefined
 }
 
 export async function handleIdxRequest(request: Request, options: IdxProxyOptions = {}): Promise<Response> {
@@ -101,39 +177,51 @@ export async function handleIdxRequest(request: Request, options: IdxProxyOption
   const path = url.pathname
   const q = url.searchParams
 
-  const cached = async (key: string, stamp: string, produce: () => Promise<Reply>): Promise<Response> => {
+  const cachedIdx = async (key: string, stamp: string, produce: () => Promise<Reply>): Promise<Response> => {
     if (useCache) {
-      const hit = cache.get(key)
+      const hit = idxCache.get(key)
       if (hit?.stamp === stamp) return jsonResponse({ status: 200, body: hit.body })
     }
     const reply = await produce()
-    if (useCache && reply.status === 200) cache.set(key, { stamp, body: reply.body })
+    if (useCache && reply.status === 200) idxCache.set(key, { stamp, body: reply.body })
     return jsonResponse(reply)
   }
 
+  const cachedUs = async (key: string, produce: () => Promise<Reply>, ttlMs = US_CACHE_MS): Promise<Response> => {
+    if (useCache) {
+      const hit = usCache.get(key)
+      if (hit && Date.now() - hit.at < ttlMs) return jsonResponse({ status: 200, body: hit.body }, Math.round(ttlMs / 1000))
+    }
+    const reply = await produce()
+    if (useCache && reply.status === 200) usCache.set(key, { at: Date.now(), body: reply.body })
+    return jsonResponse(reply, Math.round(ttlMs / 1000))
+  }
+
+  // ---- IDX routes ----
+
   if (path === '/api/idx/history') {
     const symbol = q.get('symbol') ?? ''
-    if (!SYMBOL.test(symbol)) return jsonResponse(fail(400, 'bad-symbol'))
-    return cached(`${path} ${symbol}`, wibStamp(), () =>
-      fetchUpstream(`${upstream}/api/history?symbol=${encodeURIComponent(symbol)}&period=5y&interval=1d`, fetchImpl),
+    if (!IDX_SYMBOL.test(symbol)) return jsonResponse(fail(400, 'bad-symbol'))
+    return cachedIdx(`${path} ${symbol}`, wibStamp(), () =>
+      fetchIdxUpstream(`${upstream}/api/history?symbol=${encodeURIComponent(symbol)}&period=5y&interval=1d`, fetchImpl),
     )
   }
 
   if (path === '/api/idx/history1h') {
     const symbol = q.get('symbol') ?? ''
-    if (!SYMBOL.test(symbol)) return jsonResponse(fail(400, 'bad-symbol'))
-    return cached(`${path} ${symbol}`, wibQuarterStamp(), () =>
-      fetchUpstream(`${upstream}/api/history?symbol=${encodeURIComponent(symbol)}&period=1y&interval=1h`, fetchImpl),
+    if (!IDX_SYMBOL.test(symbol)) return jsonResponse(fail(400, 'bad-symbol'))
+    return cachedIdx(`${path} ${symbol}`, wibQuarterStamp(), () =>
+      fetchIdxUpstream(`${upstream}/api/history?symbol=${encodeURIComponent(symbol)}&period=1y&interval=1h`, fetchImpl),
     )
   }
 
   if (path === '/api/idx/fundamentals') {
     const symbol = q.get('symbol') ?? ''
-    if (!SYMBOL.test(symbol) || symbol === '^JKSE') return jsonResponse(fail(400, 'bad-symbol'))
-    return cached(`${path} ${symbol}`, wibStamp(), async () => {
+    if (!IDX_SYMBOL.test(symbol) || symbol === '^JKSE') return jsonResponse(fail(400, 'bad-symbol'))
+    return cachedIdx(`${path} ${symbol}`, wibStamp(), async () => {
       const [f, d] = await Promise.all([
-        fetchUpstream(`${upstream}/api/fundamental?symbol=${encodeURIComponent(symbol)}`, fetchImpl),
-        fetchUpstream(`${upstream}/api/dividends?symbol=${encodeURIComponent(symbol)}`, fetchImpl),
+        fetchIdxUpstream(`${upstream}/api/fundamental?symbol=${encodeURIComponent(symbol)}`, fetchImpl),
+        fetchIdxUpstream(`${upstream}/api/dividends?symbol=${encodeURIComponent(symbol)}`, fetchImpl),
       ])
       if (f.status !== 200) return f
       // A missing dividend history only makes the dividend record unknown.
@@ -145,11 +233,28 @@ export async function handleIdxRequest(request: Request, options: IdxProxyOption
     const screen = q.get('screen') ?? ''
     if (!Object.hasOwn(SCREENS, screen)) return jsonResponse(fail(400, 'bad-screen'))
     const filter = SCREENS[screen]
-    return cached(`${path} ${screen}`, wibStamp(), () => {
+    return cachedIdx(`${path} ${screen}`, wibStamp(), () => {
       const params = new URLSearchParams({ limit: '0', max_fundamentals: SCREEN_FUNDAMENTALS })
       if (filter) params.set('filter', filter)
-      return fetchUpstream(`${upstream}/api/screen?${params.toString()}`, fetchImpl, 'bad-screen')
+      return fetchIdxUpstream(`${upstream}/api/screen?${params.toString()}`, fetchImpl, 'bad-screen')
     })
+  }
+
+  // ---- US routes (Yahoo Finance) ----
+
+  if (path === '/api/us/chart') {
+    const symbol = q.get('symbol') ?? ''
+    const kind = q.get('kind') ?? ''
+    if (!US_SYMBOL.test(symbol) || !Object.hasOwn(US_CHARTS, kind)) return jsonResponse(fail(400, 'bad-symbol'))
+    // Quotes cache for 60s so live price refreshes stay fresh; historical charts cache 5 min.
+    const ttl = kind === 'quote' ? 60_000 : US_CACHE_MS
+    return cachedUs(`${path} ${symbol} ${kind}`, () => usChart(symbol, kind, fetchImpl), ttl)
+  }
+
+  if (path === '/api/us/fundamentals') {
+    const symbol = q.get('symbol') ?? ''
+    if (!US_SYMBOL.test(symbol)) return jsonResponse(fail(400, 'bad-symbol'))
+    return cachedUs(`${path} ${symbol}`, () => usFundamentals(symbol, fetchImpl), 15 * 60_000)
   }
 
   return jsonResponse(fail(404, 'not-found'))
