@@ -52,19 +52,19 @@ const wibQuarterStamp = () => {
   return `${day} ${time.slice(0, 3)}${String(Math.floor(Number(time.slice(3, 5)) / 15) * 15).padStart(2, '0')}`
 }
 
-type Reply = { status: number; body: string }
+type Reply = { status: number; body: string; noCache?: boolean }
 const fail = (status: number, error: string, extra = {}): Reply => ({
   status,
   body: JSON.stringify({ error, ...extra }),
 })
 
-const jsonResponse = ({ status, body }: Reply, maxAge = 300) =>
+const jsonResponse = ({ status, body, noCache }: Reply, maxAge = 300) =>
   new Response(body, {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...CORS_HEADERS,
-      ...(status === 200 ? { 'Cache-Control': `public, max-age=${maxAge}` } : { 'Cache-Control': 'no-store' }),
+      ...(status === 200 && !noCache ? { 'Cache-Control': `public, max-age=${maxAge}` } : { 'Cache-Control': 'no-store' }),
     },
   })
 
@@ -183,7 +183,7 @@ export async function handleIdxRequest(request: Request, options: IdxProxyOption
       if (hit?.stamp === stamp) return jsonResponse({ status: 200, body: hit.body })
     }
     const reply = await produce()
-    if (useCache && reply.status === 200) idxCache.set(key, { stamp, body: reply.body })
+    if (useCache && reply.status === 200 && !reply.noCache) idxCache.set(key, { stamp, body: reply.body })
     return jsonResponse(reply)
   }
 
@@ -226,6 +226,38 @@ export async function handleIdxRequest(request: Request, options: IdxProxyOption
       if (f.status !== 200) return f
       // A missing dividend history only makes the dividend record unknown.
       return { status: 200, body: `{"fundamentals":${f.body},"dividends":${d.status === 200 ? d.body : 'null'}}` }
+    })
+  }
+
+  if (path === '/api/idx/intel') {
+    const symbol = q.get('symbol') ?? ''
+    if (!IDX_SYMBOL.test(symbol) || symbol === '^JKSE') return jsonResponse(fail(400, 'bad-symbol'))
+    const sym = encodeURIComponent(symbol)
+    const parseOrNull = (reply: Reply): unknown => {
+      if (reply.status !== 200) return null
+      try {
+        return JSON.parse(reply.body)
+      } catch {
+        return null
+      }
+    }
+    return cachedIdx(`${path} ${symbol}`, wibStamp(), async () => {
+      const [a, f, b, n] = await Promise.all([
+        fetchIdxUpstream(`${upstream}/api/actions?symbol=${sym}`, fetchImpl),
+        fetchIdxUpstream(`${upstream}/api/foreign?symbol=${sym}&days=10`, fetchImpl),
+        fetchIdxUpstream(`${upstream}/api/bandar?symbol=${sym}`, fetchImpl),
+        fetchIdxUpstream(`${upstream}/api/news?symbol=${sym}&limit=5`, fetchImpl),
+      ])
+      const actions = parseOrNull(a)
+      const foreign = parseOrNull(f)
+      const bandar = parseOrNull(b)
+      const news = parseOrNull(n)
+      const anyOk = actions !== null || foreign !== null || bandar !== null || news !== null
+      return {
+        status: 200,
+        body: JSON.stringify({ actions, foreign, bandar, news }),
+        noCache: !anyOk,
+      }
     })
   }
 

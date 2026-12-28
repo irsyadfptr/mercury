@@ -133,4 +133,56 @@ describe('idx-proxy', () => {
     expect(await res.json()).toEqual(payload)
     expect(calls).toHaveLength(1)
   })
+
+  it('rejects invalid symbols and ^JKSE on /api/idx/intel', async () => {
+    const bad = await handleIdxRequest(new Request('https://proxy.example/api/idx/intel?symbol=bad'))
+    expect(bad.status).toBe(400)
+    expect(await bad.json()).toEqual({ error: 'bad-symbol' })
+
+    const jkse = await handleIdxRequest(new Request('https://proxy.example/api/idx/intel?symbol=%5EJKSE'))
+    expect(jkse.status).toBe(400)
+    expect(await jkse.json()).toEqual({ error: 'bad-symbol' })
+  })
+
+  it('fetches intel endpoints in parallel, tolerates partial failures, and caches when any succeeds', async () => {
+    const actions = { schema: 'idx.actions.v1', data: { actions: [], meetings: [] } }
+    const news = { schema: 'idx.news.v1', data: { items: [{ title: 'BBCA headline', url: 'https://example.com' }] } }
+    const { fn, calls } = mockFetch({
+      'https://upstream.test/api/actions?symbol=BBCA': { body: actions },
+      'https://upstream.test/api/foreign?symbol=BBCA&days=10': { status: 502, body: { error: 'ipot down' } },
+      'https://upstream.test/api/bandar?symbol=BBCA': { status: 504, body: { error: 'timeout' } },
+      'https://upstream.test/api/news?symbol=BBCA&limit=5': { body: news },
+    })
+    const req = () => new Request('https://proxy.example/api/idx/intel?symbol=BBCA')
+
+    const res1 = await handleIdxRequest(req(), { upstream: 'https://upstream.test', fetch: fn })
+    expect(res1.status).toBe(200)
+    expect(await res1.json()).toEqual({ actions, foreign: null, bandar: null, news })
+    expect(calls).toHaveLength(4)
+
+    // Cached on second request
+    const res2 = await handleIdxRequest(req(), { upstream: 'https://upstream.test', fetch: fn })
+    expect(res2.status).toBe(200)
+    expect(calls).toHaveLength(4)
+  })
+
+  it('returns all-null 200 without caching when all intel endpoints fail', async () => {
+    let attempts = 0
+    const fn: typeof fetch = async () => {
+      attempts++
+      throw new Error('network error')
+    }
+    const req = () => new Request('https://proxy.example/api/idx/intel?symbol=BBRI')
+
+    const res1 = await handleIdxRequest(req(), { upstream: 'https://upstream.test', fetch: fn })
+    expect(res1.status).toBe(200)
+    expect(res1.headers.get('Cache-Control')).toBe('no-store')
+    expect(await res1.json()).toEqual({ actions: null, foreign: null, bandar: null, news: null })
+    expect(attempts).toBe(4)
+
+    // Not cached: second request hits upstream again
+    const res2 = await handleIdxRequest(req(), { upstream: 'https://upstream.test', fetch: fn })
+    expect(res2.status).toBe(200)
+    expect(attempts).toBe(8)
+  })
 })

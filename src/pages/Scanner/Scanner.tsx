@@ -41,6 +41,9 @@ import { groupScan, rulePips, swingGroup } from '@/view/scanGroups'
 import { ShortView } from './ShortView'
 import { WatchButton } from '@/components/WatchButton'
 import { useWatchlist, withWatched } from '@/watchlist'
+import { idxIntelFacts, type IdxIntel } from '@/market/idxIntel'
+import { IdxIntelCard } from './IdxIntelCard'
+import { QuantView } from './QuantView'
 
 const TIME_STOP_DAYS = 56 // ~8 weeks (NOTES.md)
 const SCAN_CONCURRENCY = 4
@@ -325,7 +328,8 @@ function MarketView({ m: base }: { m: Market }) {
     void run(s)
     showCheck()
   }
-  // Mood first (may you buy today?), then the setups, then the one you tapped; the rules test is research, so last.
+  const quantRows = useMemo(() => (scan && !scan.running ? scan.rows.filter(isResult) : []), [scan])
+  // Mood first (may you buy today?), then the setups, then the one you tapped; the rules test & quant ranker are research, so last.
   return (
     <>
       <ScanLayout
@@ -333,6 +337,7 @@ function MarketView({ m: base }: { m: Market }) {
         scan={<ScanCard m={m} scan={scan} defensive={filter.defensive} onStart={() => void startScan()} onPick={pick} />}
         check={<TickerCheck key={check.status === 'done' ? check.symbol : 'input'} m={m} load={check} onCheck={run} filter={filter} />}
       />
+      <QuantView market={m.id} rows={quantRows} indexBars={scan?.index} listName={m.listName} onPick={pick} />
       <RulesTest m={m} scan={scan} />
     </>
   )
@@ -548,6 +553,7 @@ function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilte
     [c],
   )
   const years = Math.round((Date.parse(last) - Date.parse(r.bars[0].time)) / (365.25 * 864e5))
+  const [intel, setIntel] = useState<IdxIntel | null>(null)
 
   return (
     <div className="flex flex-col gap-4">
@@ -600,6 +606,7 @@ function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilte
       </div>
 
       {m.id === 'idx' && <ArbNote entry={c.entry} stop={c.stop} price={(n) => m.price(f, n)} />}
+      {m.id === 'idx' && <IdxIntelCard symbol={r.symbol} onLoaded={setIntel} />}
       <ExpectedRange daily={r.bars} horizons={m.id === 'crypto' ? [7, 30, 90] : [5, 20, 60]} price={(n) => m.price(f, n)} entry={c.entry} stop={c.stop} />
       <div className="flex flex-col items-stretch gap-3 rounded-md bg-surface-2 px-3 py-2 sm:flex-row sm:items-start sm:gap-4">
         <div className="flex-1">
@@ -632,6 +639,7 @@ function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilte
               ? t('bt.none')
               : `${t('bt.summary', { n: bt.trades.length, win: num(bt.winRate!), r: `${bt.avgR! >= 0 ? '+' : '−'}${num(Math.abs(bt.avgR!), 2)}` })}${bt.trades.length < MIN_TRADES ? ` ${t('bt.small')}` : ''}`
           }`,
+          ...(m.id === 'idx' && intel ? idxIntelFacts(intel, last) : []),
         ]}
       />
 
