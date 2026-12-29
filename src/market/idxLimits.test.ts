@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { araAmount, arbAmount, arbCheck } from './idxLimits'
+import { araAmount, arbAmount, arbCheck, idxTickSize, roundIdxTick } from './idxLimits'
 
 describe('IDX price limits', () => {
   it('ARB is Rp1 up to Rp14, then 7%', () => {
@@ -19,4 +19,17 @@ describe('IDX price limits', () => {
     expect(deep.days).toBe(3) // 1000 → 930 → 864.9 → 804.4
   })
   it('flags expired limits', () => expect(arbCheck(1000, 950, '2027-01-02').expired).toBe(true))
+  it('rounds prices to official IDX fraksi harga tick sizes', () => {
+    expect(idxTickSize(150)).toBe(1)
+    expect(idxTickSize(350)).toBe(2)
+    expect(idxTickSize(1200)).toBe(5)
+    expect(idxTickSize(3500)).toBe(10)
+    expect(idxTickSize(8500)).toBe(25)
+    expect(roundIdxTick(351, 'down')).toBe(350)
+    expect(roundIdxTick(351, 'up')).toBe(352)
+    expect(roundIdxTick(1234, 'nearest')).toBe(1235)
+    expect(roundIdxTick(4813, 'down')).toBe(4810)
+    expect(roundIdxTick(8514, 'nearest')).toBe(8525)
+    expect(roundIdxTick(8514, 'down')).toBe(8500)
+  })
 })

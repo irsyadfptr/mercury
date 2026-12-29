@@ -2,6 +2,7 @@ import { Badge, Label, Segments } from '@/components/ui-bits'
 import { exchangeParamsOf, marketOfClass } from '@/domain/markets'
 import { idrPnl, openGroup, rarity } from '@/domain/portfolio'
 import { useI18n } from '@/i18n'
+import { holdingZones, type HoldingZoneStatus } from '@/market/tradePlan'
 import { href } from '@/routes'
 import { useSettings } from '@/settings'
 import type { I18n, RiskStatus, Row } from '@/types'
@@ -23,6 +24,11 @@ function riskNote(status: RiskStatus, limit: number, f: I18n): string {
 }
 
 const isAlarming = (s: RiskStatus) => s.kind === 'noStop' || s.kind === 'over'
+
+const ZONE_LABEL: Record<'en' | 'id', { sellZone: string; status: Record<Exclude<HoldingZoneStatus, 'hold'>, string> }> = {
+  en: { sellZone: 'Best sell (2R–3R)', status: { takeProfit: 'IN SELL ZONE', nearStop: 'NEAR STOP', cut: 'CUT / STOP' } },
+  id: { sellZone: 'Jual terbaik (2R–3R)', status: { takeProfit: 'AREA JUAL', nearStop: 'DEKAT STOP', cut: 'CUT / STOP' } },
+}
 
 const rowClass =
   'flex w-full flex-col gap-2 rounded-lg bg-surface-2 px-3 py-2.5 text-left hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
@@ -53,6 +59,8 @@ export function TradeList({ rows, onPick, detail = false }: { rows: readonly Row
         const from = Math.min(track.entry, track.now)
         const rare = rarity(r.daysHeld)
         const value = Number.isFinite(v.valueIdr) ? money(v.valueIdr) : `$${qty(Math.round(v.marketValue * 100) / 100)}`
+        const zones = holdingZones({ avgCost: v.avgCost, price: v.price, stop: h.stop, target: h.target, isIdx: h.assetClass === 'idx_stock' })
+        const zCopy = ZONE_LABEL[f.lang]
         const body = (
           <>
             <span className="flex items-baseline justify-between gap-2">
@@ -104,6 +112,33 @@ export function TradeList({ rows, onPick, detail = false }: { rows: readonly Row
               {!detail && note && <span style={{ color: bar && isAlarming(bar.status) ? COLOR.down : COLOR.muted }}>{note}</span>}
               <span style={{ color: h.target ? COLOR.up : COLOR.muted }}>{h.target ? t('run.target', { p: price(h.target) }) : t('run.noTarget')}</span>
             </span>
+            {(zones.sellRange || zones.status !== 'hold') && (
+              <span className="flex flex-wrap items-center justify-between gap-2 rounded bg-surface/70 px-2 py-1 text-[11px]">
+                <span className="font-mono text-text-muted">
+                  {zCopy.sellZone}:{' '}
+                  <strong className="text-up">
+                    {zones.sellRange
+                      ? zones.sellRange.low === zones.sellRange.high
+                        ? price(zones.sellRange.low)
+                        : `${price(zones.sellRange.low)}–${price(zones.sellRange.high)}`
+                      : '—'}
+                  </strong>
+                </span>
+                {zones.status !== 'hold' && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 font-label text-[10px] font-bold uppercase ${
+                      zones.status === 'takeProfit'
+                        ? 'border-up bg-up/15 text-up'
+                        : zones.status === 'nearStop'
+                          ? 'border-warn-text bg-warn/20 text-warn-text'
+                          : 'border-down bg-down/15 text-down'
+                    }`}
+                  >
+                    {zCopy.status[zones.status]}
+                  </span>
+                )}
+              </span>
+            )}
             {/* Portfolio: the trade's risk as an HP bar, the per-trade limit being a full bar. */}
             {detail && bar && (
               <span className="flex items-center gap-2">

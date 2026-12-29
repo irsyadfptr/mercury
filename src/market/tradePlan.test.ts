@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Check } from './indicators'
 import type { MomentumRow } from './quant'
-import { buildActionPlan, findTopPicks, quantFactLine } from './tradePlan'
+import type { ShortCheck } from './shortSwing'
+import { buildActionPlan, buildShortActionPlan, findShortTopPicks, findTopPicks, holdingZones, quantFactLine } from './tradePlan'
 
 const makeCheck = (overrides: Partial<Check> = {}): Check => ({
   score: 5,
@@ -82,5 +83,70 @@ describe('quantFactLine', () => {
     expect(line).toContain('#3/45')
     expect(line).toContain('score 1.25')
     expect(line).toContain('trend OK')
+  })
+})
+
+const makeShort = (overrides: Partial<ShortCheck> = {}): ShortCheck => ({
+  score: 6,
+  rules: [
+    { id: 'trend', pass: true },
+    { id: 'stack', pass: true },
+    { id: 'big', pass: true },
+    { id: 'trigger', pass: true },
+    { id: 'liquidity', pass: true },
+    { id: 'reach', pass: true },
+  ],
+  signal: true,
+  trigger: 'pullback',
+  time: '2026-12-28',
+  close: 1020,
+  entry: 1020,
+  stop: 980,
+  risk: 40,
+  target: 1100,
+  trendMa: 1000,
+  ...overrides,
+})
+
+describe('short-term trade plan helpers', () => {
+  it('intersects top quant leaders with short-term signals and waiting-trigger setups', () => {
+    const quant = [makeQuant('BBCA', 1.3, true), makeQuant('BMRI', 0.9, true)]
+    const scans = [
+      { symbol: 'BBCA', check: makeShort({ signal: true }) },
+      { symbol: 'BMRI', check: makeShort({ signal: false, trigger: undefined, score: 5 }) },
+    ]
+    const { aPlus, watchPullback } = findShortTopPicks(scans, quant, 10)
+    expect(aPlus.map((p) => p.symbol)).toEqual(['BBCA'])
+    expect(watchPullback.map((p) => p.symbol)).toEqual(['BMRI'])
+  })
+
+  it('builds short-term action plan verdicts cleanly', () => {
+    expect(buildShortActionPlan({ check: makeShort() }).verdict).toBe('buy')
+    expect(buildShortActionPlan({ check: makeShort(), defensive: true }).verdict).toBe('skip')
+    expect(buildShortActionPlan({ check: makeShort({ signal: false, score: 5 }) }).verdict).toBe('wait')
+    expect(buildShortActionPlan({ check: makeShort(), upcomingActionsCount: 1 }).verdict).toBe('wait')
+  })
+
+  it('rounds IDX buy/sell/stop ranges to fraksi harga ticks', () => {
+    const plan = buildActionPlan({
+      check: makeCheck({ ma50: 8514, atr: 112, entry: 8612, stop: 8113, risk: 499, target2: 9610, target3: 10109 }),
+      isIdx: true,
+    })
+    expect(plan.idxTickRounded).toBe(true)
+    expect(plan.buyRange).toEqual({ low: 8500, high: 8675 }) // 8514 down -> 8500; 8514 + 168 = 8682 -> 8675
+    expect(plan.stop).toBe(8100)
+    expect(plan.sellRange).toEqual({ low: 9600, high: 10100 })
+  })
+
+  it('computes open holding 2R-3R sell range and live status', () => {
+    const tp = holdingZones({ avgCost: 1000, price: 1125, stop: 940, isIdx: true })
+    expect(tp.sellRange).toEqual({ low: 1120, high: 1180 })
+    expect(tp.status).toBe('takeProfit')
+
+    const near = holdingZones({ avgCost: 1000, price: 950, stop: 940, isIdx: true })
+    expect(near.status).toBe('nearStop')
+
+    const cut = holdingZones({ avgCost: 1000, price: 935, stop: 940, isIdx: true })
+    expect(cut.status).toBe('cut')
   })
 })

@@ -36,3 +36,21 @@ export function arbCheck(entry: number, stop: number, today: string): ArbCheck {
   for (let p = entry; p > stop && days < 50; days++) p -= arbAmount(p)
   return { arb, arbPct: arb / entry, beyond: entry - stop > arb, days, expired: today > LIMITS_VALID_UNTIL }
 }
+
+/** Official IDX tick size (fraksi harga) in rupiah for a stock price. */
+export function idxTickSize(price: number): number {
+  if (price < 200) return 1
+  if (price < 500) return 2
+  if (price < 2000) return 5
+  if (price < 5000) return 10
+  return 25
+}
+
+/** Pure: rounds a price to a valid IDX fraksi harga tick (minimum Rp1). */
+export function roundIdxTick(price: number, dir: 'down' | 'up' | 'nearest' = 'nearest'): number {
+  if (!Number.isFinite(price) || price <= 1) return 1
+  const tick = idxTickSize(price)
+  const fn = dir === 'down' ? Math.floor : dir === 'up' ? Math.ceil : Math.round
+  const rounded = fn(price / tick) * tick
+  return Math.max(1, rounded)
+}

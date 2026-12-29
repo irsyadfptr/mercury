@@ -1,7 +1,9 @@
 // Pure trade-plan and playbook helpers: intersects Quant leaders with Scanner buy zones,
 // and summarizes deterministic Support / Entry / Stop / Targets + Veto checks for a ticker.
 import type { Check } from './indicators'
+import { roundIdxTick } from './idxLimits'
 import type { MomentumRow } from './quant'
+import type { ShortCheck, ShortRuleId } from './shortSwing'
 
 export interface TopPick {
   symbol: string
@@ -44,12 +46,49 @@ export function findTopPicks(
   return { aPlus, watchPullback }
 }
 
+const SHORT_TREND_IDS: readonly ShortRuleId[] = ['trend', 'stack', 'big']
+
+/**
+ * Pure: intersects Top-N Quant Momentum leaders with short-term (≤ 1 month / ≤ 1 week) scanner setups.
+ * - `aPlus`: top-N quant leader with an active buy signal (`check.signal`).
+ * - `watchPullback`: top-N quant leader whose daily trend rules pass, waiting for a pullback/breakout trigger.
+ */
+export function findShortTopPicks(
+  scanRows: readonly { symbol: string; check: ShortCheck }[],
+  quantRows: readonly MomentumRow[],
+  topN = 10,
+): { aPlus: TopPick[]; watchPullback: TopPick[] } {
+  const bySymbol = new Map(scanRows.map((r) => [r.symbol, r.check]))
+  const aPlus: TopPick[] = []
+  const watchPullback: TopPick[] = []
+
+  for (let i = 0; i < Math.min(topN, quantRows.length); i++) {
+    const q = quantRows[i]
+    if (!q.trendOk || q.score <= 0) continue
+    const check = bySymbol.get(q.symbol)
+    if (!check) continue
+    const trendPass = check.rules.filter((r) => SHORT_TREND_IDS.includes(r.id)).every((r) => r.pass)
+    const pick: TopPick = {
+      symbol: q.symbol,
+      rank: i + 1,
+      score: q.score,
+      zone: check.signal ? 'in' : trendPass ? 'extended' : 'none',
+      allPass: check.signal,
+    }
+    if (check.signal) aPlus.push(pick)
+    else if (trendPass) watchPullback.push(pick)
+  }
+  return { aPlus, watchPullback }
+}
+
 export type PlanVerdict = 'buy' | 'wait' | 'skip'
 export type PlanVeto = 'defensive' | 'upcomingAction' | 'arbBeyond' | 'stopInNoise'
 
 export interface ActionPlan {
   verdict: PlanVerdict
   support?: number
+  buyRange?: { low: number; high: number }
+  sellRange?: { low: number; high: number }
   buyZone?: { low: number; high: number }
   entry: number
   stop?: number
@@ -60,11 +99,13 @@ export interface ActionPlan {
   quantTotal?: number
   quantScore?: number
   topQuant: boolean
+  idxTickRounded: boolean
   vetoes: PlanVeto[]
 }
 
 export interface ActionPlanInput {
   check: Check
+  isIdx?: boolean
   defensive?: boolean
   quantRank?: number
   quantTotal?: number
@@ -74,14 +115,17 @@ export interface ActionPlanInput {
   stopTooTight?: boolean
 }
 
+const fmtPx = (n: number | undefined, isIdx: boolean, dir: 'down' | 'up' | 'nearest' = 'nearest') =>
+  n === undefined ? undefined : isIdx ? roundIdxTick(n, dir) : n
+
 /**
  * Pure: deterministic action plan for a single ticker check.
- * - `skip`: Defensive market mood, or trend/location rules fail (`zone === 'none'`).
- * - `wait`: Trend is healthy, but price is Extended above buy zone, or missing MACD/liquidity trigger, or an upcoming corporate action veto exists.
- * - `buy`: Market not Defensive, all checklist rules pass, price is inside the Buy Zone, and no upcoming corporate action veto.
+ * - Best Buy Range: pullback to support (MA50 to MA50 + 1.5x ATR, falling back to refZone).
+ * - Best Sell Range: 2R to 3R profit zone from entry.
+ * - On IDX (`isIdx: true`), prices round to official IDX fraksi harga tick sizes.
  */
 export function buildActionPlan(input: ActionPlanInput): ActionPlan {
-  const { check, defensive, quantRank, quantTotal, quantScore, upcomingActionsCount = 0, arbBeyond, stopTooTight } = input
+  const { check, isIdx = false, defensive, quantRank, quantTotal, quantScore, upcomingActionsCount = 0, arbBeyond, stopTooTight } = input
   const vetoes: PlanVeto[] = []
   if (defensive) vetoes.push('defensive')
   if (upcomingActionsCount > 0) vetoes.push('upcomingAction')
@@ -100,21 +144,135 @@ export function buildActionPlan(input: ActionPlanInput): ActionPlan {
     verdict = 'wait'
   }
 
+  const rawBuy =
+    check.ma50 !== undefined && check.atr !== undefined
+      ? { low: check.ma50, high: check.ma50 + 1.5 * check.atr }
+      : (check.buyZone ?? check.refZone)
+  const buyRange = rawBuy ? { low: fmtPx(rawBuy.low, isIdx, 'down')!, high: fmtPx(rawBuy.high, isIdx, 'nearest')! } : undefined
+
+  const entry = fmtPx(check.entry, isIdx, 'nearest')!
+  const stop = fmtPx(check.stop, isIdx, 'down')
+  const rawSellLow = check.target2 ?? (check.risk !== undefined && check.risk > 0 ? check.entry + 2 * check.risk : undefined)
+  const rawSellHigh = check.target3 ?? (check.risk !== undefined && check.risk > 0 ? check.entry + 3 * check.risk : rawSellLow)
+  const target2 = fmtPx(rawSellLow, isIdx, 'nearest')
+  const target3 = fmtPx(rawSellHigh, isIdx, 'nearest')
+  const sellRange = target2 !== undefined ? { low: target2, high: target3 ?? target2 } : undefined
+
   return {
     verdict,
-    support: check.refZone?.low,
-    buyZone: check.buyZone ?? check.refZone,
-    entry: check.entry,
-    stop: check.stop,
-    target2: check.target2,
-    target3: check.target3,
-    riskPct: check.risk !== undefined && check.entry > 0 ? (check.risk / check.entry) * 100 : undefined,
+    support: fmtPx(check.ma50 ?? check.refZone?.low, isIdx, 'down'),
+    buyRange,
+    sellRange,
+    buyZone: buyRange,
+    entry,
+    stop,
+    target2,
+    target3,
+    riskPct: stop !== undefined && entry > 0 ? ((entry - stop) / entry) * 100 : undefined,
     quantRank,
     quantTotal,
     quantScore,
     topQuant,
+    idxTickRounded: isIdx,
     vetoes,
   }
+}
+
+export interface ShortActionPlanInput {
+  check: ShortCheck
+  isIdx?: boolean
+  defensive?: boolean
+  quantRank?: number
+  quantTotal?: number
+  quantScore?: number
+  upcomingActionsCount?: number
+  arbBeyond?: boolean
+  stopTooTight?: boolean
+}
+
+/** Pure: deterministic action plan for a short-term (≤ 1 month / ≤ 1 week) ticker check. */
+export function buildShortActionPlan(input: ShortActionPlanInput): ActionPlan {
+  const { check, isIdx = false, defensive, quantRank, quantTotal, quantScore, upcomingActionsCount = 0, arbBeyond, stopTooTight } = input
+  const vetoes: PlanVeto[] = []
+  if (defensive) vetoes.push('defensive')
+  if (upcomingActionsCount > 0) vetoes.push('upcomingAction')
+  if (arbBeyond) vetoes.push('arbBeyond')
+  if (stopTooTight) vetoes.push('stopInNoise')
+
+  const trendPass = check.rules.filter((r) => SHORT_TREND_IDS.includes(r.id)).every((r) => r.pass)
+  const topQuant = quantRank !== undefined && quantRank <= 10 && (quantScore ?? 0) > 0
+
+  let verdict: PlanVerdict
+  if (defensive || (!check.signal && !trendPass)) {
+    verdict = 'skip'
+  } else if (check.signal && upcomingActionsCount === 0) {
+    verdict = 'buy'
+  } else {
+    verdict = 'wait'
+  }
+
+  const entry = fmtPx(check.entry, isIdx, 'nearest')!
+  const stop = fmtPx(check.stop, isIdx, 'down')
+  const support = fmtPx(check.trendMa, isIdx, 'down')
+  const buyRange =
+    support !== undefined
+      ? { low: Math.min(support, entry), high: Math.max(support, entry) }
+      : { low: entry, high: entry }
+  const rawSellLow = check.target ?? (check.risk !== undefined && check.risk > 0 ? check.entry + 2 * check.risk : undefined)
+  const rawSellHigh = check.risk !== undefined && check.risk > 0 ? check.entry + 3 * check.risk : rawSellLow
+  const target2 = fmtPx(rawSellLow, isIdx, 'nearest')
+  const target3 = fmtPx(rawSellHigh, isIdx, 'nearest')
+  const sellRange = target2 !== undefined ? { low: target2, high: target3 ?? target2 } : undefined
+
+  return {
+    verdict,
+    support,
+    buyRange,
+    sellRange,
+    buyZone: buyRange,
+    entry,
+    stop,
+    target2,
+    target3,
+    riskPct: stop !== undefined && entry > 0 ? ((entry - stop) / entry) * 100 : undefined,
+    quantRank,
+    quantTotal,
+    quantScore,
+    topQuant,
+    idxTickRounded: isIdx,
+    vetoes,
+  }
+}
+
+export type HoldingZoneStatus = 'takeProfit' | 'nearStop' | 'cut' | 'hold'
+export interface HoldingZones {
+  sellRange?: { low: number; high: number }
+  stop?: number
+  status: HoldingZoneStatus
+}
+
+/**
+ * Pure: computes Best Sell Range (2R–3R from avgCost & stop) and live action status for an open Portfolio trade.
+ * On IDX (`isIdx: true`), levels round to official IDX fraksi harga tick sizes.
+ */
+export function holdingZones(p: { avgCost: number; price: number; stop?: number; target?: number; isIdx?: boolean }): HoldingZones {
+  const { avgCost, price, stop, target, isIdx = false } = p
+  const stopPx = fmtPx(stop, isIdx, 'down')
+  if (stop !== undefined && stop > 0 && stop < avgCost) {
+    const risk = avgCost - stop
+    const low = fmtPx(avgCost + 2 * risk, isIdx, 'nearest')!
+    const high = fmtPx(avgCost + 3 * risk, isIdx, 'nearest')!
+    let status: HoldingZoneStatus = 'hold'
+    if (price <= stopPx!) status = 'cut'
+    else if (price <= stopPx! + 0.25 * risk) status = 'nearStop'
+    else if (price >= low) status = 'takeProfit'
+    return { sellRange: { low, high }, stop: stopPx, status }
+  }
+  if (target !== undefined && target > avgCost) {
+    const t = fmtPx(target, isIdx, 'nearest')!
+    return { sellRange: { low: t, high: t }, stop: stopPx, status: price >= t ? 'takeProfit' : 'hold' }
+  }
+  return { stop: stopPx, status: stopPx !== undefined && price <= stopPx ? 'cut' : 'hold' }
 }
 
 /** Concise English fact line about a ticker's Quant Momentum standing for DeepSeek AI Explain. */

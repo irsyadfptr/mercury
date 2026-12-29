@@ -51,7 +51,15 @@ import { ENV_KEY } from '@/useCryptoMarket'
 import { useSummary } from '@/useSummary'
 import { WatchButton } from '@/components/WatchButton'
 import { useWatchlist, withWatched } from '@/watchlist'
+import { dailyVol, stopInNoise } from '@/market/expectedRange'
+import { idxIntelFacts, upcomingActions, type IdxIntel } from '@/market/idxIntel'
+import { arbCheck } from '@/market/idxLimits'
+import { rankMomentum, type MomentumRow } from '@/market/quant'
+import { buildShortActionPlan, findShortTopPicks, quantFactLine } from '@/market/tradePlan'
 import { ChartPanel } from './ChartPanel'
+import { IdxIntelCard } from './IdxIntelCard'
+import { ActionPlanBox, ScannerPlaybook } from './PlaybookCard'
+import { QuantView } from './QuantView'
 import { ArbNote, ExpectedRange } from './RiskNotes'
 import { frameCache } from './frameCache'
 import { MoodMeter, ScanGroups, ScanLayout, Stat } from './ScanParts'
@@ -178,14 +186,21 @@ export function ShortView({ mk, styleId }: { mk: ShortMarket; styleId: StyleId }
     setPick(s)
     showCheck()
   }
-  // Same order as the swing scanner: mood, setups, the one you tapped, then the rules test.
+  const quantRows = useMemo(() => (done ? ok.map((r) => ({ symbol: r.symbol, name: r.data.name, bars: r.data.daily })) : []), [done, ok])
+  const quantRanked = useMemo(() => rankMomentum(quantRows, mk), [quantRows, mk])
+  const shortPicks = useMemo(() => findShortTopPicks(done ? ok : [], quantRanked, 10), [done, ok, quantRanked])
+  const listName = mk === 'idx' ? 'LQ45' : mk === 'us' ? 'Dow 30' : `Top ${scan?.base ?? 50}`
+
+  // Same order as the swing scanner: playbook, mood + setups + ticker check, quant ranker, then rules test.
   return (
     <>
+      <ScannerPlaybook market={mk} style={styleId} mood={mood} picks={shortPicks} onPick={choose} />
       <ScanLayout
         mood={<MoodLine mk={mk} mood={mood} running={!!scan?.running} />}
         scan={<ScanTable mk={mk} styleId={styleId} scan={scan} defensive={defensive} onStart={() => void start()} onPick={choose} />}
-        check={<Detail key={pick} mk={mk} styleId={styleId} symbol={pick} onPick={choose} defensive={defensive} skip={skip} rows={ok} />}
+        check={<Detail key={pick} mk={mk} styleId={styleId} symbol={pick} onPick={choose} defensive={defensive} skip={skip} rows={ok} quantRanked={quantRanked} />}
       />
+      <QuantView market={mk} rows={quantRows} indexBars={scan?.index} listName={listName} onPick={choose} />
       <RulesTest mk={mk} styleId={styleId} rows={done ? ok : []} skip={skip} />
       <p className="px-1 text-xs text-text-muted">{t('short.note')}</p>
     </>
@@ -270,6 +285,7 @@ function Detail({
   defensive,
   skip,
   rows,
+  quantRanked,
 }: {
   mk: ShortMarket
   styleId: StyleId
@@ -278,6 +294,7 @@ function Detail({
   defensive: boolean
   skip?: (d: string) => boolean
   rows: Row[]
+  quantRanked: readonly MomentumRow[]
 }) {
   const f = useI18n()
   const { t } = f
@@ -323,12 +340,26 @@ function Detail({
       </form>
       {load.status === 'idle' && <p className="text-sm text-text-muted">{t('short.pickHint')}</p>}
       {load.status === 'error' && <p className="text-sm text-down">{t(load.error === 'bad-symbol' ? badSymbolKey(mk) : `scan.err.${load.error}`)}</p>}
-      {load.status === 'done' && <Result mk={mk} styleId={styleId} row={load.row} defensive={defensive} skip={skip} />}
+      {load.status === 'done' && <Result mk={mk} styleId={styleId} row={load.row} defensive={defensive} skip={skip} quantRanked={quantRanked} />}
     </Card>
   )
 }
 
-function Result({ mk, styleId, row, defensive, skip }: { mk: ShortMarket; styleId: StyleId; row: Row; defensive: boolean; skip?: (d: string) => boolean }) {
+function Result({
+  mk,
+  styleId,
+  row,
+  defensive,
+  skip,
+  quantRanked,
+}: {
+  mk: ShortMarket
+  styleId: StyleId
+  row: Row
+  defensive: boolean
+  skip?: (d: string) => boolean
+  quantRanked: readonly MomentumRow[]
+}) {
   const f = useI18n()
   const { t, num, day } = f
   const style = STYLES[styleId]
@@ -360,6 +391,26 @@ function Result({ mk, styleId, row, defensive, skip }: { mk: ShortMarket; styleI
   const timeStop = new Date(Date.parse(c.time.length <= 10 ? `${c.time}T00:00:00Z` : c.time))
   timeStop.setUTCDate(timeStop.getUTCDate() + (mk === 'crypto' ? style.holdDays.crypto : Math.round(style.holdDays[mk] * 1.4)))
   const levels = useMemo(() => ({ stop: c.stop, targets: c.target !== undefined ? [{ price: c.target, title: `${TARGET_R}R` }] : [] }), [c])
+  const lastDay = row.data.daily.at(-1)?.time ?? c.time.slice(0, 10)
+  const [intel, setIntel] = useState<IdxIntel | null>(null)
+  const quantIdx = quantRanked.findIndex((x) => x.symbol === row.symbol)
+  const quantRow = quantIdx >= 0 ? quantRanked[quantIdx] : undefined
+  const sigma = useMemo(() => dailyVol(row.data.daily), [row.data.daily])
+  const plan = useMemo(
+    () =>
+      buildShortActionPlan({
+        check: c,
+        isIdx: mk === 'idx',
+        defensive,
+        quantRank: quantRow ? quantIdx + 1 : undefined,
+        quantTotal: quantRow ? quantRanked.length : undefined,
+        quantScore: quantRow?.score,
+        upcomingActionsCount: mk === 'idx' && intel ? upcomingActions(intel, lastDay).length : 0,
+        arbBeyond: mk === 'idx' && c.stop !== undefined ? arbCheck(c.entry, c.stop, lastDay).beyond : false,
+        stopTooTight: sigma !== undefined && c.stop !== undefined ? stopInNoise(c.entry, c.stop, sigma) : false,
+      }),
+    [c, defensive, quantRow, quantIdx, quantRanked.length, mk, intel, lastDay, sigma],
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -383,6 +434,8 @@ function Result({ mk, styleId, row, defensive, skip }: { mk: ShortMarket; styleI
         </div>
       </div>
 
+      <ActionPlanBox plan={plan} price={price} supportLabel={`Support (MA${style.trendMa})`} />
+
       <ul className="flex flex-col gap-1">
         {c.rules.map((r) => (
           <li key={r.id} className="flex flex-wrap items-center gap-x-3 rounded-lg bg-surface-2 px-3 py-2 text-sm">
@@ -403,6 +456,7 @@ function Result({ mk, styleId, row, defensive, skip }: { mk: ShortMarket; styleI
       </div>
 
       {mk === 'idx' && <ArbNote entry={c.entry} stop={c.stop} price={(n) => price(n)} />}
+      {mk === 'idx' && <IdxIntelCard symbol={row.symbol} onLoaded={setIntel} />}
       <ExpectedRange daily={row.data.daily} horizons={[style.holdDays[mk]]} price={(n) => price(n)} entry={c.entry} stop={c.stop} />
       <div className="flex flex-col items-stretch gap-3 rounded-md bg-surface-2 px-3 py-2 sm:flex-row sm:items-start sm:gap-4">
         <div className="flex-1">
@@ -430,6 +484,8 @@ function Result({ mk, styleId, row, defensive, skip }: { mk: ShortMarket; styleI
               ? t('bt.none')
               : `${t('bt.summary', { n: bt.trades.length, win: num(bt.winRate!), r: `${bt.avgR! >= 0 ? '+' : '−'}${num(Math.abs(bt.avgR!), 2)}` })}${bt.trades.length < MIN_TRADES ? ` ${t('bt.small')}` : ''}`
           } (${t('short.bt.rules', { b: pct(rules.fees.buy), s: pct(rules.fees.sell) })})`,
+          ...(quantRow ? [quantFactLine(quantIdx + 1, quantRanked.length, quantRow)] : []),
+          ...(mk === 'idx' && intel ? idxIntelFacts(intel, lastDay) : []),
         ]}
       />
 

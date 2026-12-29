@@ -579,6 +579,7 @@ function CheckResult({ m, r, filter, quantRanked }: { m: Market; r: Result; filt
   const planInput = useMemo(
     () => ({
       check: c,
+      isIdx: m.id === 'idx',
       defensive: filter.defensive,
       quantRank: quantRow ? quantIdx + 1 : undefined,
       quantTotal: quantRow ? quantRanked.length : undefined,
