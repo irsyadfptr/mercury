@@ -60,6 +60,12 @@ describe('summarize', () => {
     expect(s.rows.find((r) => r.holding.id === 'bbca')!.risk.kind).toBe('none')
     expect(s.heat).toBe(2)
     expect(adro.daysHeld).toBe(104)
+
+    // Price below stop never drops trade risk to 0%
+    const breached = h({ id: 'b1', stop: 2400, manualPrice: 2200, manualPriceAt: '2026-11-12T00:00:00Z' })
+    const sb = summarize([breached], [buy('b1', 1000, 2500)], undefined, NOW)
+    expect(sb.rows[0].risk.kind).toBe('ok')
+    if (sb.rows[0].risk.kind === 'ok') expect(sb.rows[0].risk.pct).toBeGreaterThan(0)
   })
 
   it('builds quests from rule checks', () => {
@@ -94,10 +100,13 @@ describe('game math', () => {
     expect([0, 30, 90, 180].map(rarity)).toEqual(['common', 'rare', 'epic', 'legendary'])
   })
 
-  it('position size rounds down to lots and rejects bad input', () => {
+  it('position size rounds down to lots, caps at 100% cash capital, and rejects bad input', () => {
     // 100M * 1% = 1M risk; 1M / (2600-2400) = 5000 shares = 50 lots
     expect(positionSize({ capital: 100_000_000, riskPct: 1, entry: 2_600, stop: 2_400, lot: 100 })).toBe(5_000)
     expect(positionSize({ capital: 100_000_000, riskPct: 1, entry: 2_600, stop: 2_650, lot: 100 })).toBe(0)
+    // Tight 0.2% stop with 2% risk would size 1000% leverage without cash cap -> capped at 100% of capital
+    const capped = positionSize({ capital: 100_000_000, riskPct: 2, entry: 1_000, stop: 998, lot: 100 })
+    expect(capped * 1_000).toBeLessThanOrEqual(100_000_000)
     // crypto, no lot: 1M / 150M per coin = 0.00666666 BTC
     expect(positionSize({ capital: 100_000_000, riskPct: 1, entry: 1_500_000_000, stop: 1_350_000_000 })).toBe(0.00666666)
   })

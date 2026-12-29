@@ -3,6 +3,7 @@
 // the entry comes from 4-hour bars (≤ 1 week) or daily bars (≤ 1 month). Arrays are oldest first.
 
 import { runTrade, summarize, type Backtest, type Trade } from './backtest'
+import { idxTickSize } from './idxLimits'
 import { atr, ema, macd, roundTo, sma, type Bar } from './indicators'
 
 export type StyleId = 'week' | 'month'
@@ -65,7 +66,7 @@ export const SHORT_IDX: ShortMarketRules = {
   minValue: 20e9,
   // Assumed Stockbit-style fees: 0.15% buy, 0.25% sell (incl. sales tax). Change here if yours differ.
   fees: { buy: 0.0015, sell: 0.0025 },
-  step: () => 1,
+  step: idxTickSize,
   barsPerDay: { '4h': 2, '1d': 1 },
   dayOf: (t) => (t.length <= 10 ? t : new Date(Date.parse(t) + WIB_MS).toISOString().slice(0, 10)),
 }
@@ -73,7 +74,7 @@ export const SHORT_CRYPTO: ShortMarketRules = {
   id: 'crypto',
   minValue: 10e6,
   fees: { buy: 0.001, sell: 0.001 },
-  step: (p) => 10 ** (Math.floor(Math.log10(p)) - 4),
+  step: (p) => (p > 0 ? 10 ** (Math.floor(Math.log10(p)) - 4) : 1e-8),
   barsPerDay: { '4h': 6, '1d': 1 },
   dayOf: (t) => t.slice(0, 10),
 }
@@ -142,7 +143,8 @@ export function shortSeries(daily: readonly Bar[], entryBars: readonly Bar[], st
   const sigma = daily.map((_, i) => {
     if (i < VOL_DAYS) return undefined
     const r: number[] = []
-    for (let k = i - VOL_DAYS + 1; k <= i; k++) r.push(Math.log(dc[k] / dc[k - 1]))
+    for (let k = i - VOL_DAYS + 1; k <= i; k++) if (dc[k] > 0 && dc[k - 1] > 0) r.push(Math.log(dc[k] / dc[k - 1]))
+    if (r.length < 2) return undefined
     const mean = r.reduce((a, b) => a + b, 0) / r.length
     return Math.sqrt(r.reduce((a, b) => a + (b - mean) ** 2, 0) / (r.length - 1))
   })
@@ -190,11 +192,22 @@ export function shortCheckAt(s: ShortSeries, i: number, style: Style, market: Sh
 
   const e = s.ema[i]
   const a = s.atr[i]
+  // 4H crypto uses a wider 20-bar (~3.3 day) breakout window to cut 40-hour wick fakeouts.
+  const breakoutBars = market.id === 'crypto' && style.entryFrame === '4h' ? 20 : SWING_BARS
   let trigger: Trigger | undefined
   if (e !== undefined && i >= SWING_BARS) {
-    const touched = bars.slice(Math.max(0, i - PULLBACK_BARS + 1), i + 1).some((x) => x.low <= e)
+    // Compare each bar k in the pullback window against its own EMA[k] (strictly causal, no intra-window lookahead).
+    const winStart = Math.max(0, i - PULLBACK_BARS + 1)
+    let touched = false
+    for (let k = winStart; k <= i; k++) {
+      const ek = s.ema[k]
+      if (ek !== undefined && bars[k].low <= ek) {
+        touched = true
+        break
+      }
+    }
     const pullback = touched && b.close > e && b.close > b.open && b.close > bars[i - 1].high
-    const priorHigh = Math.max(...bars.slice(i - SWING_BARS, i).map((x) => x.high))
+    const priorHigh = i >= breakoutBars ? Math.max(...bars.slice(i - breakoutBars, i).map((x) => x.high)) : Infinity
     const v = s.vol[i - 1]
     const breakout = b.close > priorHigh && v !== undefined && b.volume > v
     trigger = pullback && triggers.includes('pullback') ? 'pullback' : breakout && triggers.includes('breakout') ? 'breakout' : undefined
@@ -213,6 +226,9 @@ export function shortCheckAt(s: ShortSeries, i: number, style: Style, market: Sh
   const risk = stop !== undefined ? entry - stop : undefined
   const target = risk !== undefined ? roundTo(entry + targetR * risk, step, 'round') : undefined
   const expectedMove = sigma !== undefined ? Math.exp(sigma * Math.sqrt(style.holdDays[market.id])) - 1 : undefined
+  // Minimum stop floor: reject stops sitting inside 1 normal day's volatility (noise whipsaw protection).
+  const oneDayMove = sigma !== undefined ? Math.exp(sigma) - 1 : undefined
+  const stopOutsideNoise = risk !== undefined && oneDayMove !== undefined ? risk >= entry * oneDayMove : undefined
 
   const rules: ShortRule[] = [
     { id: 'trend', pass: dailyClose !== undefined && tr !== undefined && trPrev !== undefined ? dailyClose > tr && tr > trPrev : undefined },
@@ -220,7 +236,14 @@ export function shortCheckAt(s: ShortSeries, i: number, style: Style, market: Sh
     { id: 'big', pass: dailyClose !== undefined && big !== undefined ? dailyClose > big : undefined },
     { id: 'trigger', pass: e === undefined ? undefined : !!trigger && (!needMacd || macdOk) },
     { id: 'liquidity', pass: avgValue !== undefined ? avgValue >= market.minValue : undefined },
-    { id: 'reach', pass: !reach ? true : target === undefined || expectedMove === undefined ? undefined : target - entry <= entry * expectedMove },
+    {
+      id: 'reach',
+      pass: !reach
+        ? true
+        : target === undefined || expectedMove === undefined || stopOutsideNoise === undefined
+          ? undefined
+          : target - entry <= entry * expectedMove && stopOutsideNoise,
+    },
   ]
   return {
     rules,

@@ -124,19 +124,24 @@ interface RawMomentum {
 
 /**
  * Causal momentum snapshot as of `lastIdx` (0-based, inclusive).
+ * Uses skip-recent momentum (`skipBars` = 21 for equities, 7 for crypto when enough history exists)
+ * to avoid buying parabolic short-term spikes right before mean-reversion.
  * Never inspects any bar after `lastIdx`.
  */
-function momentumAt(bars: readonly Bar[], lastIdx: number, annDays: number): RawMomentum | undefined {
+function momentumAt(bars: readonly Bar[], lastIdx: number, annDays: number, skipBars = 0): RawMomentum | undefined {
   if (lastIdx < MIN_BARS - 1 || lastIdx >= bars.length) return undefined
   const close = bars[lastIdx].close
   const c1m = bars[lastIdx - 21].close
-  const c3m = bars[lastIdx - 63].close
-  const c6m = bars[lastIdx - 126].close
-  if (!(close > 0 && c1m > 0 && c3m > 0 && c6m > 0)) return undefined
+  const effSkip = skipBars > 0 && lastIdx >= 126 + skipBars ? skipBars : 0
+  const anchor = lastIdx - effSkip
+  const cAnchor = bars[anchor].close
+  const c3m = bars[anchor - 63].close
+  const c6m = bars[anchor - 126].close
+  if (!(close > 0 && c1m > 0 && cAnchor > 0 && c3m > 0 && c6m > 0)) return undefined
 
   const ret1m = (close / c1m - 1) * 100
-  const ret3m = (close / c3m - 1) * 100
-  const ret6m = (close / c6m - 1) * 100
+  const ret3m = (cAnchor / c3m - 1) * 100
+  const ret6m = (cAnchor / c6m - 1) * 100
 
   const logRets: number[] = []
   for (let i = lastIdx - 59; i <= lastIdx; i++) {
@@ -162,10 +167,11 @@ function momentumAt(bars: readonly Bar[], lastIdx: number, annDays: number): Raw
  */
 export function rankMomentum(tickers: readonly QuantTicker[], market: QuantMarket): MomentumRow[] {
   const annDays = annualizationDays(market)
+  const skipBars = market === 'crypto' ? 7 : 21
   const scored: Omit<MomentumRow, 'percentile'>[] = []
 
   for (const t of tickers) {
-    const m = momentumAt(t.bars, t.bars.length - 1, annDays)
+    const m = momentumAt(t.bars, t.bars.length - 1, annDays, skipBars)
     if (!m) continue
     scored.push({
       symbol: t.symbol,
@@ -284,6 +290,8 @@ export function backtestMomentumPortfolio(
   if (dates.length < MIN_BARS + 1) return emptyResult
 
   const annDays = annualizationDays(market)
+  const skipBars = market === 'crypto' ? 7 : 21
+  const holdBuffer = Math.max(topN, topN * 2)
   const step = rebalanceInterval(market)
 
   // Optional causal mood series when Defensive cash filter is active.
@@ -354,13 +362,19 @@ export function backtestMomentumPortfolio(
       const candidates: { idx: number; symbol: string; score: number; vol60: number }[] = []
       for (let k = 0; k < validTickers.length; k++) {
         const p = ptrs[k]
-        if (p < MIN_BARS - 1) continue
-        const m = momentumAt(validTickers[k].bars, p, annDays)
+        // Exclude tickers with insufficient history or stale timestamps (suspended / thinly traded).
+        if (p < MIN_BARS - 1 || validTickers[k].bars[p].time !== rebalDate) continue
+        const m = momentumAt(validTickers[k].bars, p, annDays, skipBars)
         if (!m || !m.trendOk || !(m.score > 0)) continue
         candidates.push({ idx: k, symbol: validTickers[k].symbol, score: m.score, vol60: m.vol60 })
       }
       candidates.sort((a, b) => b.score - a.score || a.symbol.localeCompare(b.symbol))
-      const picks = candidates.slice(0, topN)
+
+      // Rank hysteresis buffer: keep existing holdings still within top `holdBuffer` before adding new picks.
+      const kept = candidates.filter((c, rank) => prevWeights.has(c.idx) && rank < holdBuffer).slice(0, topN)
+      const keptSet = new Set(kept.map((c) => c.idx))
+      const fresh = candidates.filter((c) => !keptSet.has(c.idx)).slice(0, Math.max(0, topN - kept.length))
+      const picks = [...kept, ...fresh]
 
       if (picks.length > 0) {
         if (weighting === 'invVol') {
@@ -372,6 +386,25 @@ export function backtestMomentumPortfolio(
           for (const p of picks) targetWeights.set(p.idx, w)
         }
       }
+    }
+
+    // Execute rebalance at the next trading bar's open (zero same-bar close execution bias).
+    const execIdx = rebalIdx + 1
+    if (execIdx > nextIdx) break
+
+    // Mark carried/exiting positions over the overnight gap from rebalDate close -> execIdx open before rebalancing.
+    const prevCloses = new Map<number, number>()
+    for (const k of prevWeights.keys()) prevCloses.set(k, validTickers[k].bars[ptrs[k]].close)
+    advancePointers(dates[execIdx])
+    if (prevWeights.size > 0 && equity > 0) {
+      let overnightVal = Math.max(0, 1 - Array.from(prevWeights.values()).reduce((a, b) => a + b, 0)) * equity
+      for (const [k, w] of prevWeights) {
+        const prevC = prevCloses.get(k) ?? 0
+        const execBar = validTickers[k].bars[ptrs[k]]
+        const execOpen = execBar.time === dates[execIdx] && execBar.open > 0 ? execBar.open : execBar.close
+        overnightVal += equity * w * (prevC > 0 && execOpen > 0 ? execOpen / prevC : 1)
+      }
+      equity = overnightVal
     }
 
     // Turnover and transaction fees on weight changes.
@@ -392,19 +425,29 @@ export function backtestMomentumPortfolio(
     const feeDrag = buyTurn * feeBuy + sellTurn * feeSell
     equity *= Math.max(0, 1 - feeDrag)
 
-    // Track position values daily through nextIdx.
     const posValues = new Map<number, number>()
     const lastPrices = new Map<number, number>()
     let invested = 0
     for (const [k, w] of targetWeights) {
       const val = equity * w
-      posValues.set(k, val)
-      lastPrices.set(k, validTickers[k].bars[ptrs[k]].close)
+      const execBar = validTickers[k].bars[ptrs[k]]
+      // Fill at next bar's open when the ticker trades on execIdx; fall back to close if open <= 0.
+      const fillPrice = execBar.time === dates[execIdx] && execBar.open > 0 ? execBar.open : execBar.close
+      const closePrice = execBar.close
+      const endOfExecVal = fillPrice > 0 && closePrice > 0 ? val * (closePrice / fillPrice) : val
+      posValues.set(k, endOfExecVal)
+      lastPrices.set(k, closePrice)
       invested += val
     }
     const cashVal = Math.max(0, equity - invested)
 
-    for (let d = rebalIdx + 1; d <= nextIdx; d++) {
+    // Record end-of-day equity on execution day, then mark daily through nextIdx.
+    let execTotal = cashVal
+    for (const val of posValues.values()) execTotal += val
+    equity = execTotal
+    equityCurve.push({ time: dates[execIdx], equity })
+
+    for (let d = execIdx + 1; d <= nextIdx; d++) {
       advancePointers(dates[d])
       let totalVal = cashVal
       for (const [k, val] of posValues) {
@@ -467,7 +510,7 @@ export function backtestMomentumPortfolio(
         benchEquities.push(indexBars[idxPtr].close / baseClose)
       }
     }
-    if (benchEquities.length >= 2) {
+    if (benchEquities.length >= Math.max(2, Math.floor(equityCurve.length * 0.95))) {
       benchmark = computeSplitMetrics(benchEquities, annDays)
     }
   }
@@ -552,7 +595,7 @@ export function monteCarloSetup(
       price *= Math.exp(logRets[idx])
       if (price <= stop) {
         outcome = 'stop'
-        price = stop
+        // Keep simulated breach price to reflect gap-through-stop slippage instead of optimistic clamping.
         break
       }
       if (price >= target) {

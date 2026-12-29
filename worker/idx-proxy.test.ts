@@ -185,4 +185,18 @@ describe('idx-proxy', () => {
     expect(res2.status).toBe(200)
     expect(attempts).toBe(8)
   })
+
+  it('rejects HTTP 200 HTML upstream responses with 502 and does not cache them', async () => {
+    let attempts = 0
+    const fn: typeof fetch = async () => {
+      attempts++
+      return new Response('<html>Cloudflare challenge</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+    }
+    const req = () => new Request('https://proxy.example/api/idx/history?symbol=BBCA')
+    const r1 = await handleIdxRequest(req(), { upstream: 'https://upstream.test', fetch: fn })
+    expect(r1.status).toBe(502)
+    const r2 = await handleIdxRequest(req(), { upstream: 'https://upstream.test', fetch: fn })
+    expect(r2.status).toBe(502)
+    expect(attempts).toBe(2)
+  })
 })

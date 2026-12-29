@@ -34,6 +34,8 @@ export interface BacktestOptions {
   skip?: (date: string) => boolean
   /** Trailing stop instead of a fixed target: the stop rises to the highest close since entry minus this many ATRs. */
   trailAtr?: number
+  /** Optional round-trip fees (fraction per side, e.g. IDX 0.0015 / 0.0025) deducted from each trade's R. */
+  fees?: { buy: number; sell: number }
 }
 
 export interface TradeOptions {
@@ -41,6 +43,8 @@ export interface TradeOptions {
   targetR?: number
   /** ATR series (same index as bars) and multiple for a trailing stop; replaces the fixed target. */
   trail?: { atr: readonly (number | undefined)[]; k: number }
+  /** Optional fees per side (fraction of trade value). */
+  fees?: { buy: number; sell: number }
 }
 
 /** Pure: stats for any set of trades, one ticker's or many pooled together. */
@@ -73,12 +77,15 @@ export function summarize(trades: readonly Trade[]): Backtest {
  * When a bar touches both stop and target, the stop counts (we can't know which came first).
  * Returns undefined when the open is already at or below the stop (no trade), or history ends while the trade is open.
  */
-export function runTrade(bars: readonly Bar[], e: number, stop: number, { timeStopBars = TIME_STOP_BARS, targetR = 2, trail }: TradeOptions = {}): Trade | undefined {
+function runTradeIndexed(bars: readonly Bar[], e: number, stop: number, { timeStopBars = TIME_STOP_BARS, targetR = 2, trail, fees }: TradeOptions = {}): { trade: Trade; exitIdx: number } | undefined {
   const entry = bars[e].open
   const risk = entry - stop
   if (!(risk > 0)) return undefined
   const target = trail ? Infinity : entry + targetR * risk
-  const done = (j: number, outcome: Trade['outcome'], price: number): Trade => ({ entryTime: bars[e].time, exitTime: bars[j].time, outcome, r: (price - entry) / risk })
+  const done = (j: number, outcome: Trade['outcome'], price: number) => {
+    const feeCost = fees ? entry * fees.buy + price * fees.sell : 0
+    return { trade: { entryTime: bars[e].time, exitTime: bars[j].time, outcome, r: (price - entry - feeCost) / risk }, exitIdx: j }
+  }
   const last = e + (trail ? 3 : 1) * timeStopBars
   let best = entry
   for (let j = e; j < bars.length && j <= last; j++) {
@@ -97,12 +104,16 @@ export function runTrade(bars: readonly Bar[], e: number, stop: number, { timeSt
   return undefined
 }
 
+export function runTrade(bars: readonly Bar[], e: number, stop: number, opts: TradeOptions = {}): Trade | undefined {
+  return runTradeIndexed(bars, e, stop, opts)?.trade
+}
+
 /**
  * Signal = every rule passes and the price is inside the buy zone at a day's close. You only see that after the close,
  * so the trade buys at the next day's open, with checkSetup's stop. One trade at a time.
- * shortcut: no fees or slippage (about 0.4% for a buy and a sell on IDX, ~0.2% on Binance).
+ * Skips overnight gaps below stop or above buyZone.high (no blind gap-chasing).
  */
-export function backtest(bars: readonly Bar[], rules: MarketRules = IDX_RULES, { targetR = 2, requireMacd = true, skip, trailAtr }: BacktestOptions = {}): Backtest {
+export function backtest(bars: readonly Bar[], rules: MarketRules = IDX_RULES, { targetR = 2, requireMacd = true, skip, trailAtr, fees }: BacktestOptions = {}): Backtest {
   const trades: Trade[] = []
   const series = seriesFor(bars)
   // MA200 needs 200 bars, so earlier bars can never signal.
@@ -110,12 +121,14 @@ export function backtest(bars: readonly Bar[], rules: MarketRules = IDX_RULES, {
     const c = checkSetup(bars, { rules, series, last: i })
     if (!c || !c.rules.every((r) => r.pass || (!requireMacd && r.id === 'macdCross')) || c.zone !== 'in' || c.stop === undefined) continue
     if (skip?.(bars[i].time)) continue
-    if (bars[i + 1].open <= c.stop) continue // gapped through the stop before we could buy: skip
+    const nextOpen = bars[i + 1].open
+    if (nextOpen <= c.stop) continue // gapped through the stop before we could buy: skip
+    if (c.buyZone && nextOpen > c.buyZone.high) continue // gapped above the buy zone: skip chasing
     const trail = trailAtr ? { atr: series.atr, k: trailAtr } : undefined
-    const trade = runTrade(bars, i + 1, c.stop, { timeStopBars: rules.timeStopBars, targetR, trail })
-    if (!trade) break // history ends while the trade is still open: leave it out
-    trades.push(trade)
-    i = bars.findIndex((b) => b.time === trade.exitTime)
+    const res = runTradeIndexed(bars, i + 1, c.stop, { timeStopBars: rules.timeStopBars, targetR, trail, fees })
+    if (!res) break // history ends while the trade is still open: leave it out
+    trades.push(res.trade)
+    i = res.exitIdx
   }
   return summarize(trades)
 }

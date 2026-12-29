@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scoreFundamentals, type FundamentalInput } from './fundamentals'
+import { longTermValuePlan, scoreFundamentals, type FundamentalInput } from './fundamentals'
 import { parseFundamentals, parseScreen } from './idx'
 
 // PTBA from `idx stocks fundamental` / `stocks dividends` on 2026-11-14, trimmed to the fields read.
@@ -66,5 +66,38 @@ describe('fundamentals score', () => {
     expect(r.rows.map((x) => x.symbol)).toEqual(['BBCA'])
     expect(r.rows[0].input.beta).toBeNull()
     expect(scoreFundamentals(r.rows[0].input).parts[0].score).toBe(1)
+  })
+
+  it('computes conservative blended Best Buy (MoS) and Best Sell ranges from lower of analyst vs fundamentals', () => {
+    const empty = Object.fromEntries(Object.keys(parseFundamentals(ptba).input).map((k) => [k, null])) as unknown as FundamentalInput
+    // US stock (e.g. AAPL): price $250, P/E 25 (EPS $10), growth 20% -> fundamental $200 vs analyst $275 -> conservative $200
+    const usPlan = longTermValuePlan({ ...empty, price: 250, pe: 25, earningsGrowthPct: 20, targetMean: 275 }, { isIdx: false })!
+    expect(usPlan.basis).toBe('conservative')
+    expect(usPlan.analystValue).toBe(275)
+    expect(usPlan.fundamentalValue).toBe(200)
+    expect(usPlan.fairValue).toBe(200)
+    expect(usPlan.buyRange).toEqual({ low: 140, high: 170 })
+    expect(usPlan.sellRange).toEqual({ low: 200, high: 230 })
+    expect(usPlan.status).toBe('sell')
+
+    // IDX stock without analyst target falls back to 15x P/E & 2x P/B and rounds to fraksi harga
+    const idxPlan = longTermValuePlan({ ...empty, price: 1000, pe: 10, pb: 1 }, { isIdx: true })!
+    expect(idxPlan.basis).toBe('fundamentals') // EPS=100 -> 1500, BV=1000 -> 2000, median=1750
+    expect(idxPlan.fairValue).toBe(1750)
+    expect(idxPlan.buyRange).toEqual({ low: 1225, high: 1485 })
+    expect(idxPlan.sellRange).toEqual({ low: 1750, high: 2010 })
+    expect(idxPlan.status).toBe('buy')
+  })
+
+  it('treats bank-inapplicable ratios (D/E, currentRatio) as unknown for Financial Services and caps outlier US growth', () => {
+    const r = parseFundamentals(ptba)
+    const bank = scoreFundamentals({ ...r.input, debtToEquity: 5.0, currentRatio: 0.5 }, { sector: 'Financial Services' })
+    expect(bank.parts[0].metrics.find((m) => m.id === 'debtToEquity')!.pass).toBeNull()
+    expect(bank.parts[2].metrics.find((m) => m.id === 'currentRatio')!.pass).toBeNull()
+
+    const empty = Object.fromEntries(Object.keys(r.input).map((k) => [k, null])) as unknown as FundamentalInput
+    const spiked = longTermValuePlan({ ...empty, price: 200, pe: 20, earningsGrowthPct: 250 }, { isIdx: false })!
+    // Extreme 250% 1Q growth uses conservative 18x EPS ($10 * 18 = $180), not inflated 25x ($250)
+    expect(spiked.fundamentalValue).toBe(180)
   })
 })

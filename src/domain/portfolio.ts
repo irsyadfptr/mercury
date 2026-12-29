@@ -52,7 +52,9 @@ export function valueHolding(h: Holding, txns: readonly Transaction[], usdIdr?: 
 export function tradeRisk(h: Holding, v: Valuation, netWorth: number): TradeRisk {
   if (h.group !== 'trading' || v.quantity === 0) return { kind: 'none' }
   if (h.stop == null) return { kind: 'noStop' }
-  const amountIdr = Math.max(0, v.price - h.stop) * v.quantity * v.fx
+  // When price falls below stop, keep the stop-breach / original-stop exposure rather than dropping heat to 0%.
+  const perUnit = v.price > h.stop ? v.price - h.stop : Math.max(h.stop - v.price, Math.max(0, v.avgCost - h.stop))
+  const amountIdr = perUnit * v.quantity * v.fx
   return { kind: 'ok', amountIdr, pct: netWorth > 0 ? (amountIdr / netWorth) * 100 : 0 }
 }
 
@@ -164,11 +166,13 @@ export const speedOf = (c: AssetClass): number => SPEED[LIQUIDITY[c]]
 
 export const IDX_LOT = 100
 
-/** Units to buy so a stop-out loses riskPct of capital. */
+/** Units to buy so a stop-out loses riskPct of capital, capped at 100% of available cash capital (no implicit leverage). */
 export function positionSize(p: PositionSizeInput): number {
   const perUnit = p.entry - p.stop
-  if (!(perUnit > 0) || !(p.capital > 0) || !(p.riskPct > 0)) return 0
-  const units = (p.capital * p.riskPct) / 100 / perUnit
+  if (!(perUnit > 0) || !(p.entry > 0) || !(p.capital > 0) || !(p.riskPct > 0)) return 0
+  const riskUnits = (p.capital * p.riskPct) / 100 / perUnit
+  const maxCashUnits = p.capital / p.entry
+  const units = Math.min(riskUnits, maxCashUnits)
   return p.lot ? Math.floor(units / p.lot) * p.lot : Math.floor(units * 1e8) / 1e8
 }
 

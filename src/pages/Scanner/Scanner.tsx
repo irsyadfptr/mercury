@@ -370,7 +370,13 @@ const VARIANTS: { id: VariantId; stop?: number; mood?: boolean; opts: BacktestOp
 type RulesTestResult = { id: VariantId; bt: Backtest }[]
 const lastRulesTest = new Map<ScanMarket, RulesTestResult>()
 
-/** Every setting variant backtested over every scanned ticker, trades pooled into one result per variant. */
+const SWING_FEES: Record<ScanMarket, { buy: number; sell: number }> = {
+  idx: { buy: 0.0015, sell: 0.0025 },
+  crypto: { buy: 0.001, sell: 0.001 },
+  us: { buy: 0.001, sell: 0.001 },
+}
+
+/** Every setting variant backtested over every scanned ticker, trades pooled into one result per variant (net of fees). */
 function RulesTest({ m, scan }: { m: Market; scan?: Scan }) {
   const { t, num } = useI18n()
   const [result, setResult] = useState(() => lastRulesTest.get(m.id))
@@ -384,12 +390,13 @@ function RulesTest({ m, scan }: { m: Market; scan?: Scan }) {
     // The mood as it was on each day; a day with no score (early history) counts as not Defensive.
     const mood = marketMoodSeries(m.id, scan?.index, tickers)
     const defensive = (d: string) => (mood.get(d) ?? 100) < MOOD_DEFENSIVE
+    const fees = SWING_FEES[m.id]
     for (let k = 0; k < tickers.length; k++) {
       setProgress(k)
       await new Promise((r) => setTimeout(r)) // let the page repaint between tickers
       for (const v of VARIANTS) {
         const rules = v.stop ? { ...m.rules, maxAtrStop: v.stop } : m.rules
-        trades[v.id].push(...backtest(tickers[k].bars, rules, v.mood ? { ...v.opts, skip: defensive } : v.opts).trades)
+        trades[v.id].push(...backtest(tickers[k].bars, rules, v.mood ? { ...v.opts, skip: defensive, fees } : { ...v.opts, fees }).trades)
       }
     }
     const r = VARIANTS.map((v) => ({ id: v.id, bt: summarize(trades[v.id]) }))

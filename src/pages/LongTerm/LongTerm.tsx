@@ -6,7 +6,7 @@ import { Badge, Card, CardTitle, Label, PixelTabs, fieldClass } from '@/componen
 import { ltScoreColor } from '@/view/bars'
 import { ScorePips } from './ScorePips'
 import { useI18n } from '@/i18n'
-import { MIN_MARKET_CAP_USD, scoreFundamentals, type FundamentalScore, type Metric, type MetricId } from '@/market/fundamentals'
+import { longTermValuePlan, MIN_MARKET_CAP_USD, scoreFundamentals, type FundamentalScore, type LongTermPlan, type LongTermStatus, type Metric, type MetricId } from '@/market/fundamentals'
 import { fetchUsFundamentals, US_LOCAL, US_SYMBOL } from '@/market/us'
 import { localDate } from '@/domain/cashflow'
 import { fetchFundamentals, fetchScreen, IDX_AVAILABLE, IdxFetchError, SCREENS, type FundamentalRow, type IdxError, type ScreenId } from '@/market/idx'
@@ -22,7 +22,11 @@ const errorOf = (e: unknown): IdxError => (e instanceof IdxFetchError ? e.code :
 
 /** usd: a US row (prices and market cap in dollars, the $1 bn market-cap floor). */
 type Scored = FundamentalRow & { score: FundamentalScore; usd?: boolean }
-const scored = (r: FundamentalRow, usd = false): Scored => ({ ...r, usd, score: scoreFundamentals(r.input, usd ? { minMarketCap: MIN_MARKET_CAP_USD } : {}) })
+const scored = (r: FundamentalRow, usd = false): Scored => ({
+  ...r,
+  usd,
+  score: scoreFundamentals(r.input, { ...(usd ? { minMarketCap: MIN_MARKET_CAP_USD } : {}), sector: r.sector }),
+})
 const usdText = (f: I18n, v: number) => `$${v.toLocaleString(f.locale, { notation: 'compact', maximumFractionDigits: 1 })}`
 
 // How each metric's value and threshold read.
@@ -236,17 +240,107 @@ function TickerCheck({ check, onCheck, us = false }: { check: Check; onCheck: (s
   )
 }
 
+const LT_PLAN_COPY = {
+  en: {
+    title: 'Long-Term Valuation Ranges',
+    buy: 'Best Buy (15–30% MoS)',
+    fair: 'Fair Value',
+    sell: 'Best Sell / Trim (+0–15%)',
+    basis: { conservative: 'Conservative (lower of both)', analyst: 'Analyst target', fundamentals: 'Fundamentals only' } as const,
+    analyst: 'Analyst',
+    fundamental: 'Fundamental',
+    status: { buy: 'BUY ZONE', hold: 'HOLD / WAIT', sell: 'TRIM ZONE' } as Record<LongTermStatus, string>,
+    mos: (p: number) => (p >= 0 ? `${p.toFixed(1)}% discount` : `${Math.abs(p).toFixed(1)}% premium`),
+    idxTick: 'IDX tick',
+  },
+  id: {
+    title: 'Rentang Valuasi Jangka Panjang',
+    buy: 'Beli Terbaik (Diskon 15–30%)',
+    fair: 'Nilai Wajar',
+    sell: 'Jual / Trim Terbaik (+0–15%)',
+    basis: { conservative: 'Konservatif (terendah dari 2)', analyst: 'Target analis', fundamentals: 'Fundamental saja' } as const,
+    analyst: 'Analis',
+    fundamental: 'Fundamental',
+    status: { buy: 'AREA BELI', hold: 'TAHAN / TUNGGU', sell: 'AREA JUAL' } as Record<LongTermStatus, string>,
+    mos: (p: number) => (p >= 0 ? `diskon ${p.toFixed(1)}%` : `premium ${Math.abs(p).toFixed(1)}%`),
+    idxTick: 'Fraksi IDX',
+  },
+}
+
+const LT_STATUS_STYLE: Record<LongTermStatus, string> = {
+  buy: 'border-up bg-up/15 text-up',
+  hold: 'border-warn-text bg-warn/20 text-warn-text',
+  sell: 'border-down bg-down/15 text-down',
+}
+
+function LongTermPlanBox({ plan, usd }: { plan: LongTermPlan; usd: boolean }) {
+  const f = useI18n()
+  const c = LT_PLAN_COPY[f.lang]
+  const px = (n: number) => (usd ? `$${f.num(n, 2)}` : f.money(n))
+  return (
+    <div className="flex flex-col gap-2.5 rounded-lg border-2 border-text bg-surface-2 p-3 shadow-[3px_3px_0_var(--text)]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Label className="text-text">{c.title}</Label>
+          {plan.status && (
+            <span className={`rounded border px-2 py-0.5 font-label text-[11px] font-bold uppercase ${LT_STATUS_STYLE[plan.status]}`}>
+              {c.status[plan.status]}
+            </span>
+          )}
+          {plan.idxTickRounded && (
+            <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-label text-[10px] text-text-muted uppercase">{c.idxTick}</span>
+          )}
+        </div>
+        <span className="font-mono text-xs text-text-muted">
+          {c.basis[plan.basis]}
+          {plan.marginOfSafetyPct !== undefined && ` · ${c.mos(plan.marginOfSafetyPct)}`}
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="rounded-md border border-up/40 bg-surface px-2.5 py-1.5">
+          <Label className="text-up">{c.buy}</Label>
+          <div className="font-mono text-sm font-bold text-up">
+            {px(plan.buyRange.low)}–{px(plan.buyRange.high)}
+          </div>
+        </div>
+        <div className="rounded-md bg-surface px-2.5 py-1.5">
+          <Label>{c.fair}</Label>
+          <div className="font-mono text-sm font-bold">{px(plan.fairValue)}</div>
+          {(plan.analystValue !== undefined || plan.fundamentalValue !== undefined) && (
+            <div className="font-mono text-[11px] text-text-muted">
+              {[
+                plan.analystValue !== undefined && `${c.analyst} ${px(plan.analystValue)}`,
+                plan.fundamentalValue !== undefined && `${c.fundamental} ${px(plan.fundamentalValue)}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          )}
+        </div>
+        <div className="rounded-md border border-accent/50 bg-surface px-2.5 py-1.5">
+          <Label className="text-accent-text">{c.sell}</Label>
+          <div className="font-mono text-sm font-bold text-accent-text">
+            {px(plan.sellRange.low)}–{px(plan.sellRange.high)}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function CheckResult({ row }: { row: Scored }) {
   const f = useI18n()
   const { t } = f
   const s = row.score
+  const plan = longTermValuePlan(row.input, { isIdx: !row.usd })
+  const px = (n: number) => (row.usd ? `$${f.num(n, 2)}` : f.money(n))
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="font-display text-4xl leading-none">{row.symbol}</div>
           <div className="text-sm text-text-muted">
-            {[row.name, row.sector, row.input.price !== null && (row.usd ? `$${f.num(row.input.price, 2)}` : f.money(row.input.price))].filter(Boolean).join(' · ')}
+            {[row.name, row.sector, row.input.price !== null && px(row.input.price)].filter(Boolean).join(' · ')}
           </div>
         </div>
         <div className="text-right">
@@ -259,6 +353,7 @@ function CheckResult({ row }: { row: Scored }) {
         </div>
       </div>
       <ScorePips total={s.total} height={12} label={`${row.symbol} ${s.total}/15`} />
+      {plan && <LongTermPlanBox plan={plan} usd={!!row.usd} />}
       <div className="flex flex-col gap-3">
         {s.parts.map((p) => (
           <div key={p.id} className="overflow-hidden rounded-lg border-2" style={{ borderColor: 'color-mix(in srgb, var(--tone) 55%, var(--surface))' }}>
@@ -292,10 +387,17 @@ function CheckResult({ row }: { row: Scored }) {
       </div>
       <Explain
         title={`${row.symbol} (${row.name}) ${row.usd ? 'US' : 'IDX'} stock long-term score ${s.total}/15, ${s.known} of 15 metrics have data`}
-        facts={s.parts.flatMap((p) => [
-          `${t(`lt.part.${p.id}`)} ${p.score}/5`,
-          ...p.metrics.map((m) => factLine(m.pass, t(`lt.m.${m.id}`), `${m.value === null ? t('lt.noData') : show(f, m.id, m.value, row.usd)} (${limitText(f, m, row.usd)})`)),
-        ])}
+        facts={[
+          ...(plan
+            ? [
+                `Fair value (${plan.basis}): ${px(plan.fairValue)} · Best buy (15–30% MoS): ${px(plan.buyRange.low)}–${px(plan.buyRange.high)} · Best sell/trim: ${px(plan.sellRange.low)}–${px(plan.sellRange.high)}`,
+              ]
+            : []),
+          ...s.parts.flatMap((p) => [
+            `${t(`lt.part.${p.id}`)} ${p.score}/5`,
+            ...p.metrics.map((m) => factLine(m.pass, t(`lt.m.${m.id}`), `${m.value === null ? t('lt.noData') : show(f, m.id, m.value, row.usd)} (${limitText(f, m, row.usd)})`)),
+          ]),
+        ]}
       />
       <p className="text-xs text-text-muted">{t('lt.note')}</p>
     </div>

@@ -137,7 +137,7 @@ const VOL_WINDOW = 30
 /** Sample standard deviation of the log returns ending at closes[end − 1], over `window` returns. */
 function realizedVol(c: readonly number[], end: number, window: number): number {
   const rets: number[] = []
-  for (let i = end - window; i < end; i++) if (i > 0 && c[i - 1] > 0) rets.push(Math.log(c[i] / c[i - 1]))
+  for (let i = end - window; i < end; i++) if (i > 0 && c[i] > 0 && c[i - 1] > 0) rets.push(Math.log(c[i] / c[i - 1]))
   if (rets.length < 2) return 0
   const m = mean(rets)
   return Math.sqrt(rets.reduce((s, r) => s + (r - m) ** 2, 0) / (rets.length - 1))
@@ -157,7 +157,7 @@ export function drawdownPart(c: readonly number[], end = c.length): RegimePart {
   const vols: number[] = []
   for (let i = VOL_WINDOW; i < year.length; i += 7) vols.push(realizedVol(year, i + 1, VOL_WINDOW))
   const now = realizedVol(year, year.length, VOL_WINDOW)
-  const pctile = vols.length ? vols.filter((v) => v <= now).length / vols.length : 0.5
+  const pctile = now === 0 ? 0 : vols.length ? vols.filter((v) => v <= now).length / vols.length : 0.5
   const label = pctile <= 1 / 3 ? 'calm' : pctile >= 2 / 3 ? 'volatile' : 'normal'
   score += label === 'calm' ? 10 : label === 'volatile' ? -10 : 0
   if (dd > 0.65 && pctile >= 2 / 3) score = Math.max(score, 15)

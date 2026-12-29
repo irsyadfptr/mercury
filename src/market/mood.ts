@@ -41,11 +41,12 @@ export function idxMood(ihsg: readonly Bar[], stocks: readonly (readonly Bar[])[
   const ma200 = sma(closes, 200).at(-1)
   const trend = close !== undefined && ma50 !== undefined && ma200 !== undefined ? (close > ma50 ? 50 : 0) + (close > ma200 ? 50 : 0) : undefined
 
-  const rets = closes.slice(1).map((c, i) => c / closes[i] - 1)
-  // Recent (20-day) volatility vs the last year's: ratio ≤ 0.8 → 100, ≥ 1.5 → 0.
-  const calm = rets.length >= 250 ? Math.min(100, Math.max(0, ((1.5 - stdev(rets.slice(-20)) / stdev(rets.slice(-250))) / 0.7) * 100)) : undefined
+  const rets = closes.slice(1).map((c, i) => (closes[i] > 0 ? c / closes[i] - 1 : 0))
+  // Recent (20-day) volatility vs the last year's: ratio ≤ 0.8 → 100, ≥ 1.5 → 0. Guard baseVol === 0 against 0/0 NaN.
+  const baseVol = rets.length >= 250 ? stdev(rets.slice(-250)) : 0
+  const calm = rets.length >= 250 && baseVol > 0 ? Math.min(100, Math.max(0, ((1.5 - stdev(rets.slice(-20)) / baseVol) / 0.7) * 100)) : undefined
 
-  const parts = [breadth, trend, calm].filter((x): x is number => x !== undefined)
+  const parts = [breadth, trend, calm].filter((x): x is number => x !== undefined && Number.isFinite(x))
   if (!parts.length) return undefined
   const score = Math.round(parts.reduce((a, b) => a + b, 0) / parts.length)
   return { score, light: score < MOOD_DEFENSIVE ? 'red' : score < 65 ? 'yellow' : 'green', breadth, trend, calm, above, counted, ihsgClose: close }
@@ -68,14 +69,15 @@ export function moodSeries(index: readonly Bar[], stocks: readonly (readonly Bar
   const closes = index.map((b) => b.close)
   const ma50 = sma(closes, 50)
   const ma200 = sma(closes, 200)
-  const rets = closes.map((c, i) => (i ? c / closes[i - 1] - 1 : 0))
+  const rets = closes.map((c, i) => (i && closes[i - 1] > 0 ? c / closes[i - 1] - 1 : 0))
   const out = new Map<string, number>()
   index.forEach((b, i) => {
     const n = above.get(b.time)
     const breadth = n && n[1] ? (n[0] / n[1]) * 100 : undefined
     const trend = ma50[i] !== undefined && ma200[i] !== undefined ? (b.close > ma50[i]! ? 50 : 0) + (b.close > ma200[i]! ? 50 : 0) : undefined
-    const calm = i >= 250 ? Math.min(100, Math.max(0, ((1.5 - stdev(rets.slice(i - 19, i + 1)) / stdev(rets.slice(i - 249, i + 1))) / 0.7) * 100)) : undefined
-    const parts = [breadth, trend, calm].filter((x): x is number => x !== undefined)
+    const baseVol = i >= 250 ? stdev(rets.slice(i - 249, i + 1)) : 0
+    const calm = i >= 250 && baseVol > 0 ? Math.min(100, Math.max(0, ((1.5 - stdev(rets.slice(i - 19, i + 1)) / baseVol) / 0.7) * 100)) : undefined
+    const parts = [breadth, trend, calm].filter((x): x is number => x !== undefined && Number.isFinite(x))
     if (parts.length) out.set(b.time, Math.round(parts.reduce((a, c) => a + c, 0) / parts.length))
   })
   return out

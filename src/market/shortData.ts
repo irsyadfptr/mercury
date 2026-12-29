@@ -6,11 +6,16 @@ import type { ShortMarket, Style } from './shortSwing'
 import { fetchUsHistory, fetchUsHourly, toUs4h } from './us'
 
 const FOUR_H = 4 * 3600_000
+const US_PM_MS = 2.5 * 3600_000
+const nyHm = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false })
 
-/** Drops the last bar while its 4-hour block hasn't ended yet (signals use finished bars only). */
-export function closedOnly(bars: Bar[], now = Date.now()): Bar[] {
+/** Drops the last bar while its 4-hour block hasn't ended yet (US afternoon 13:30–16:00 NY block is 2.5h, not 4h). */
+export function closedOnly(bars: Bar[], now = Date.now(), market?: ShortMarket): Bar[] {
   const last = bars[bars.length - 1]
-  return last && Date.parse(last.time) + FOUR_H > now ? bars.slice(0, -1) : bars
+  if (!last) return bars
+  const start = Date.parse(last.time)
+  const duration = market === 'us' && nyHm.format(start) === '13:30' ? US_PM_MS : FOUR_H
+  return start + duration > now ? bars.slice(0, -1) : bars
 }
 
 export interface ShortData {
@@ -30,7 +35,7 @@ export function loadShort(market: ShortMarket, style: Style, symbol: string): Pr
       const { name, bars: daily } = market === 'idx' ? await fetchHistory(symbol) : market === 'us' ? await fetchUsHistory(symbol) : await fetchCryptoHistory(symbol)
       if (style.entryFrame === '1d') return { name, daily, entry: daily }
       const entry =
-        market === 'idx' ? closedOnly(to4h(await fetchHourly(symbol))) : market === 'us' ? closedOnly(toUs4h(await fetchUsHourly(symbol))) : await fetchCryptoClosed(symbol, '4h')
+        market === 'idx' ? closedOnly(to4h(await fetchHourly(symbol)), Date.now(), 'idx') : market === 'us' ? closedOnly(toUs4h(await fetchUsHourly(symbol)), Date.now(), 'us') : await fetchCryptoClosed(symbol, '4h')
       return { name, daily, entry }
     })()
     hit.catch(() => cache.delete(key))

@@ -40,7 +40,9 @@ export function closedTrades(holdings: readonly Holding[], txns: readonly Transa
   const out: ClosedTrade[] = []
   for (const h of holdings) {
     if (h.group !== 'trading') continue
-    const own = txns.filter((t) => t.holdingId === h.id).sort((a, b) => a.date.localeCompare(b.date))
+    const own = txns
+      .filter((t) => t.holdingId === h.id)
+      .sort((a, b) => a.date.localeCompare(b.date) || (a.type === b.type ? 0 : a.type === 'buy' ? -1 : 1))
     let cycle = 0
     let held = 0
     let buyQty = 0

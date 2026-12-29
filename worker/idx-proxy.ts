@@ -68,6 +68,24 @@ const jsonResponse = ({ status, body, noCache }: Reply, maxAge = 300) =>
     },
   })
 
+const MAX_CACHE_ENTRIES = 500
+function putBounded<V>(map: Map<string, V>, key: string, value: V) {
+  if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
+function isValidJson(body: string): boolean {
+  try {
+    JSON.parse(body)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function fetchIdxUpstream(
   url: string,
   fetchImpl: typeof fetch,
@@ -81,7 +99,7 @@ async function fetchIdxUpstream(
     const body = await res.text()
     if (res.status === 404) return fail(404, 'not-found')
     if (res.status === 400) return fail(400, badParamError)
-    if (!res.ok) return fail(502, 'idx-failed', { code: res.status })
+    if (!res.ok || !isValidJson(body)) return fail(502, 'idx-failed', { code: res.status })
     return { status: 200, body }
   } catch {
     return fail(502, 'idx-failed')
@@ -97,7 +115,7 @@ async function fetchYahoo(url: string, fetchImpl: typeof fetch, headers: Record<
     const body = await res.text()
     if (res.status === 404) return fail(404, 'not-found')
     if (res.status === 429) return fail(429, 'rate-limited')
-    if (!res.ok) return fail(502, 'fetch-failed')
+    if (!res.ok || !isValidJson(body)) return fail(502, 'fetch-failed')
     return { status: 200, body }
   } catch {
     return fail(502, 'fetch-failed')
@@ -183,7 +201,7 @@ export async function handleIdxRequest(request: Request, options: IdxProxyOption
       if (hit?.stamp === stamp) return jsonResponse({ status: 200, body: hit.body })
     }
     const reply = await produce()
-    if (useCache && reply.status === 200 && !reply.noCache) idxCache.set(key, { stamp, body: reply.body })
+    if (useCache && reply.status === 200 && !reply.noCache) putBounded(idxCache, key, { stamp, body: reply.body })
     return jsonResponse(reply)
   }
 
@@ -193,7 +211,7 @@ export async function handleIdxRequest(request: Request, options: IdxProxyOption
       if (hit && Date.now() - hit.at < ttlMs) return jsonResponse({ status: 200, body: hit.body }, Math.round(ttlMs / 1000))
     }
     const reply = await produce()
-    if (useCache && reply.status === 200) usCache.set(key, { at: Date.now(), body: reply.body })
+    if (useCache && reply.status === 200) putBounded(usCache, key, { at: Date.now(), body: reply.body })
     return jsonResponse(reply, Math.round(ttlMs / 1000))
   }
 

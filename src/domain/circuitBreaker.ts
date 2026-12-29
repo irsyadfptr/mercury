@@ -64,7 +64,9 @@ export function realizedEvents(holdings: readonly Holding[], txns: readonly Tran
     const fx = h.currency === 'IDR' ? 1 : usdIdr || NaN
     let qty = 0
     let cost = 0
-    for (const t of txns.filter((x) => x.holdingId === h.id).sort((a, b) => a.date.localeCompare(b.date))) {
+    for (const t of txns
+      .filter((x) => x.holdingId === h.id)
+      .sort((a, b) => a.date.localeCompare(b.date) || (a.type === b.type ? 0 : a.type === 'buy' ? -1 : 1))) {
       if (t.type === 'buy') {
         qty += t.quantity
         cost += t.quantity * t.price + t.fee
@@ -104,7 +106,8 @@ export function circuitBreaker(holdings: readonly Holding[], txns: readonly Tran
   const events = realizedEvents(holdings, txns, opts.usdIdr).filter((e) => e.paper === opts.paper && e.date <= today)
   const pct = (from: string) => {
     const sum = events.filter((e) => e.date >= from && Number.isFinite(e.pnlIdr)).reduce((a, e) => a + e.pnlIdr, 0)
-    return netWorth > 0 ? (sum / netWorth) * 100 : 0
+    // Fail closed when netWorth <= 0 and realized losses exist, instead of silently returning 0%.
+    return netWorth > 0 ? (sum / netWorth) * 100 : sum < 0 ? -100 : 0
   }
   const todayPct = pct(today)
   const weekPct = pct(monday)
@@ -112,7 +115,7 @@ export function circuitBreaker(holdings: readonly Holding[], txns: readonly Tran
 
   const trades = closedTrades(holdings, txns, opts.usdIdr)
     .filter((t) => t.paper === opts.paper && t.exitDate <= today)
-    .sort((a, b) => b.exitDate.localeCompare(a.exitDate))
+    .sort((a, b) => b.exitDate.localeCompare(a.exitDate) || b.holding.id.localeCompare(a.holding.id))
   let streak = 0
   while (streak < trades.length && trades[streak].pnl < 0) streak++
   const lastLoss = events

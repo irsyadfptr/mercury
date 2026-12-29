@@ -120,7 +120,7 @@ const fmtPx = (n: number | undefined, isIdx: boolean, dir: 'down' | 'up' | 'near
 
 /**
  * Pure: deterministic action plan for a single ticker check.
- * - Best Buy Range: pullback to support (MA50 to MA50 + 1.5x ATR, falling back to refZone).
+ * - Best Buy Range: pullback to support (aligned with indicators.ts buyZone / refZone: MA50 to MA50 + 2× ATR).
  * - Best Sell Range: 2R to 3R profit zone from entry.
  * - On IDX (`isIdx: true`), prices round to official IDX fraksi harga tick sizes.
  */
@@ -144,10 +144,8 @@ export function buildActionPlan(input: ActionPlanInput): ActionPlan {
     verdict = 'wait'
   }
 
-  const rawBuy =
-    check.ma50 !== undefined && check.atr !== undefined
-      ? { low: check.ma50, high: check.ma50 + 1.5 * check.atr }
-      : (check.buyZone ?? check.refZone)
+  // Align swing buyRange with indicators.ts buyZone/refZone (MA50 to MA50 + 2x ATR) so verdict & buyRange never contradict.
+  const rawBuy = check.buyZone ?? check.refZone
   const buyRange = rawBuy ? { low: fmtPx(rawBuy.low, isIdx, 'down')!, high: fmtPx(rawBuy.high, isIdx, 'nearest')! } : undefined
 
   const entry = fmtPx(check.entry, isIdx, 'nearest')!
@@ -213,11 +211,16 @@ export function buildShortActionPlan(input: ShortActionPlanInput): ActionPlan {
 
   const entry = fmtPx(check.entry, isIdx, 'nearest')!
   const stop = fmtPx(check.stop, isIdx, 'down')
-  const support = fmtPx(check.trendMa, isIdx, 'down')
+  const support = fmtPx(check.ema ?? check.trendMa, isIdx, 'down')
+  // Anchor Best Buy Range strictly to support (EMA20 / trend MA) + 1x ATR, never chasing current price.
+  const rawBase = check.ema ?? check.trendMa
   const buyRange =
-    support !== undefined
-      ? { low: Math.min(support, entry), high: Math.max(support, entry) }
-      : { low: entry, high: entry }
+    rawBase !== undefined
+      ? {
+          low: fmtPx(rawBase, isIdx, 'down')!,
+          high: fmtPx(check.atr !== undefined ? rawBase + check.atr : rawBase * 1.02, isIdx, 'nearest')!,
+        }
+      : undefined
   const rawSellLow = check.target ?? (check.risk !== undefined && check.risk > 0 ? check.entry + 2 * check.risk : undefined)
   const rawSellHigh = check.risk !== undefined && check.risk > 0 ? check.entry + 3 * check.risk : rawSellLow
   const target2 = fmtPx(rawSellLow, isIdx, 'nearest')

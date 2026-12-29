@@ -55,20 +55,21 @@ export function preTradeGate(i: GateInput): Gate {
   const checks: GateCheck[] = []
   if (i.planWritten !== undefined) checks.push({ id: 'plan', result: i.planWritten ? 'pass' : 'fail' })
 
-  const hasStop = i.stop !== undefined && i.entry !== undefined && i.stop < i.entry
-  checks.push({ id: 'stop', result: i.stop === undefined || i.entry === undefined ? 'fail' : hasStop ? 'pass' : 'fail' })
+  const hasStop = i.stop !== undefined && i.entry !== undefined && i.stop > 0 && i.entry > 0 && i.stop < i.entry
+  checks.push({ id: 'stop', result: hasStop ? 'pass' : 'fail' })
 
-  const riskIdr = hasStop ? (i.entry! - i.stop!) * i.units * i.fx : NaN
+  const validUnits = Number.isFinite(i.units) && i.units > 0
+  const riskIdr = hasStop && validUnits ? (i.entry! - i.stop!) * i.units * i.fx : NaN
   const riskPct = Number.isFinite(riskIdr) && i.netWorth > 0 ? (riskIdr / i.netWorth) * 100 : undefined
   const eps = 1e-9
   checks.push(
     riskPct === undefined
-      ? { id: 'size', result: hasStop ? 'unknown' : 'fail' }
+      ? { id: 'size', result: hasStop && validUnits ? 'unknown' : 'fail' }
       : { id: 'size', result: riskPct <= i.tradeLimit + eps ? 'pass' : 'fail', values: { risk: riskPct, limit: i.tradeLimit } },
   )
   checks.push(
     riskPct === undefined
-      ? { id: 'heat', result: 'unknown' }
+      ? { id: 'heat', result: validUnits ? 'unknown' : 'fail' }
       : { id: 'heat', result: i.heat + riskPct <= i.heatLimit + eps ? 'pass' : 'fail', values: { after: i.heat + riskPct, limit: i.heatLimit } },
   )
 

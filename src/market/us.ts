@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { useSettings } from '@/settings'
 import type { FundamentalRow } from './idx'
 import { IdxFetchError } from './idx'
-import type { Bar } from './indicators'
+import { dropUnclosedDaily, type Bar } from './indicators'
 import { toUs4h, usDayOf } from './usTime'
 
 export { toUs4h, usDayOf }
@@ -182,16 +182,17 @@ const checkSymbol = (s: string) => {
   if (!US_SYMBOL.test(s) && s !== US_INDEX) throw new IdxFetchError('bad-symbol')
 }
 
-/** About five years of daily bars (enough for MA200 and the backtest). */
+/** About five years of daily bars (enough for MA200 and the backtest). Drops an unclosed intraday bar during NY hours. */
 export async function fetchUsHistory(symbol: string): Promise<{ name?: string; bars: Bar[] }> {
   checkSymbol(symbol)
-  return either(
+  const res = await either(
     async () => {
       const { name, bars } = parseYahooChart(await yahoo(symbol, 'daily'))
       return { name, bars }
     },
     async () => ({ bars: parseTwelveSeries(await twelve('/time_series', { symbol, interval: '1day', outputsize: '1300' })) }),
   )
+  return { ...res, bars: dropUnclosedDaily(res.bars, 'us') }
 }
 
 /** About a year of hourly bars, regular session only. */

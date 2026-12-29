@@ -1,5 +1,7 @@
 // Pure indicator math and the swing-setup checklist (NOTES.md "Signal rules"). Arrays are oldest first; undefined = not enough bars yet.
 
+import { idxTickSize } from './idxLimits'
+
 export interface Bar {
   /** 'yyyy-mm-dd' (exchange date) */
   time: string
@@ -67,14 +69,29 @@ export const toWeekly = (bars: readonly Bar[]): Bar[] => aggregate(bars, weekOf)
 /** Daily bars → monthly bars, dated the 1st. The last month may be partial. */
 export const toMonthly = (bars: readonly Bar[]): Bar[] => aggregate(bars, (t) => `${t.slice(0, 7)}-01`)
 /**
- * Hourly bars (ISO times) → 4-hour bars, buckets counted from midnight WIB (00, 04, 08, 12, 16, 20), each timed at its start (UTC ISO).
- * For IDX that gives two bars a day: the 08–12 and 12–16 WIB blocks.
+ * Drops the last daily bar if its date is today in the exchange's timezone and the session hasn't closed yet,
+ * preventing intraday repainting on live IDX (closes 16:15 WIB) and US (closes 16:05 NY) scans.
+ */
+export function dropUnclosedDaily(bars: Bar[], market: 'idx' | 'us', now = Date.now()): Bar[] {
+  const last = bars[bars.length - 1]
+  if (!last || last.time.length !== 10) return bars
+  const tz = market === 'idx' ? 'Asia/Jakarta' : 'America/New_York'
+  const cutoff = market === 'idx' ? '16:15' : '16:05'
+  const [day, time] = new Date(now).toLocaleString('sv-SE', { timeZone: tz }).split(' ')
+  return last.time === day && time.slice(0, 5) < cutoff ? bars.slice(0, -1) : bars
+}
+
+/**
+ * Hourly bars (ISO times) → 4-hour bars, buckets counted from midnight WIB (00, 04, 08, 12), each timed at its start (UTC ISO).
+ * For IDX that gives two bars a day: 08–12 and 12–16 WIB (a 16:00 closing-auction tick folds into 12–16 instead of making a 3rd bar).
  */
 export const to4h = (bars: readonly Bar[]): Bar[] =>
   aggregate(bars, (t) => {
-    const ms = Date.parse(t) + 7 * 3600_000
-    const start = ms - (ms % (4 * 3600_000)) - 7 * 3600_000
-    return new Date(start).toISOString()
+    const wibMs = Date.parse(t) + 7 * 3600_000
+    const dayStart = wibMs - (wibMs % (24 * 3600_000))
+    const hour = Math.floor((wibMs - dayStart) / 3600_000)
+    const bucketHour = hour >= 16 ? 12 : Math.floor(hour / 4) * 4
+    return new Date(dayStart + bucketHour * 3600_000 - 7 * 3600_000).toISOString()
   })
 
 /** Bars grouped by key (in order), first open, highest high, lowest low, last close, summed volume. The bar's time is the key. */
@@ -171,10 +188,10 @@ export interface MarketRules {
   /** Stop never wider than this many ATRs (default MAX_ATR_STOP); the rules test tries other values. */
   maxAtrStop?: number
 }
-/** IDX: Rp5 bn a day, whole rupiah, 40 trading days. shortcut: whole rupiah, not IDX tick sizes (fraksi), add those to step when they're in config. */
-export const IDX_RULES: MarketRules = { minValue: 5e9, step: () => 1, timeStopBars: 40 }
-/** Crypto (USDT): $10M a day, 5 significant digits (BTC $0.1… XRP $0.0001), 56 days because it trades every day. */
-export const CRYPTO_RULES: MarketRules = { minValue: 10e6, step: (p) => 10 ** (Math.floor(Math.log10(p)) - 4), timeStopBars: 56 }
+/** IDX: Rp5 bn a day, official fraksi harga tick sizes, 40 trading days. */
+export const IDX_RULES: MarketRules = { minValue: 5e9, step: idxTickSize, timeStopBars: 40 }
+/** Crypto (USDT): $10M a day, 5 significant digits (guarded for p <= 0), 56 days because it trades every day. */
+export const CRYPTO_RULES: MarketRules = { minValue: 10e6, step: (p) => (p > 0 ? 10 ** (Math.floor(Math.log10(p)) - 4) : 1e-8), timeStopBars: 56 }
 /** US stocks and ETFs: $20M a day, cents (sub-dollar: 4 decimals), 40 trading days like IDX. */
 export const US_RULES: MarketRules = { minValue: 20e6, step: (p) => (p < 1 ? 0.0001 : 0.01), timeStopBars: 40 }
 

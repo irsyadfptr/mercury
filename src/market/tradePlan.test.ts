@@ -120,8 +120,10 @@ describe('short-term trade plan helpers', () => {
     expect(watchPullback.map((p) => p.symbol)).toEqual(['BMRI'])
   })
 
-  it('builds short-term action plan verdicts cleanly', () => {
-    expect(buildShortActionPlan({ check: makeShort() }).verdict).toBe('buy')
+  it('builds short-term action plan verdicts cleanly and anchors buy range to EMA/ATR (not current price)', () => {
+    const buy = buildShortActionPlan({ check: makeShort({ close: 1120, entry: 1120, ema: 1000, atr: 25 }) })
+    expect(buy.verdict).toBe('buy')
+    expect(buy.buyRange).toEqual({ low: 1000, high: 1025 }) // independent of extended 1120 price
     expect(buildShortActionPlan({ check: makeShort(), defensive: true }).verdict).toBe('skip')
     expect(buildShortActionPlan({ check: makeShort({ signal: false, score: 5 }) }).verdict).toBe('wait')
     expect(buildShortActionPlan({ check: makeShort(), upcomingActionsCount: 1 }).verdict).toBe('wait')
@@ -129,11 +131,11 @@ describe('short-term trade plan helpers', () => {
 
   it('rounds IDX buy/sell/stop ranges to fraksi harga ticks', () => {
     const plan = buildActionPlan({
-      check: makeCheck({ ma50: 8514, atr: 112, entry: 8612, stop: 8113, risk: 499, target2: 9610, target3: 10109 }),
+      check: makeCheck({ ma50: 8514, atr: 112, buyZone: { low: 8514, high: 8738 }, entry: 8612, stop: 8113, risk: 499, target2: 9610, target3: 10109 }),
       isIdx: true,
     })
     expect(plan.idxTickRounded).toBe(true)
-    expect(plan.buyRange).toEqual({ low: 8500, high: 8675 }) // 8514 down -> 8500; 8514 + 168 = 8682 -> 8675
+    expect(plan.buyRange).toEqual({ low: 8500, high: 8750 })
     expect(plan.stop).toBe(8100)
     expect(plan.sellRange).toEqual({ low: 9600, high: 10100 })
   })

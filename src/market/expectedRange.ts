@@ -9,7 +9,8 @@ export const RANGE_DAYS = 60
 export function dailyVol(daily: readonly Bar[], days = RANGE_DAYS): number | undefined {
   if (daily.length < days + 1) return undefined
   const r: number[] = []
-  for (let k = daily.length - days; k < daily.length; k++) r.push(Math.log(daily[k].close / daily[k - 1].close))
+  for (let k = daily.length - days; k < daily.length; k++) if (daily[k].close > 0 && daily[k - 1].close > 0) r.push(Math.log(daily[k].close / daily[k - 1].close))
+  if (r.length < 2) return undefined
   const mean = r.reduce((a, b) => a + b, 0) / r.length
   return Math.sqrt(r.reduce((a, b) => a + (b - mean) ** 2, 0) / (r.length - 1))
 }

@@ -31,6 +31,7 @@ export interface ArbCheck {
 
 /** Pure: how the stop sits against the ARB limit. `today` is 'yyyy-mm-dd' (WIB). */
 export function arbCheck(entry: number, stop: number, today: string): ArbCheck {
+  if (!(entry > 0)) return { arb: 0, arbPct: 0, beyond: false, days: 0, expired: today > LIMITS_VALID_UNTIL }
   const arb = arbAmount(entry)
   let days = 0
   for (let p = entry; p > stop && days < 50; days++) p -= arbAmount(p)

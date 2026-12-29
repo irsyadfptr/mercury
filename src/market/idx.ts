@@ -1,7 +1,7 @@
 // Client for the IDX API proxy (Vite dev server locally, Cloudflare Worker via VITE_IDX_API_URL in production).
 import { z } from 'zod'
 import type { FundamentalInput } from './fundamentals'
-import type { Bar } from './indicators'
+import { dropUnclosedDaily, type Bar } from './indicators'
 
 const IDX_API_BASE = (import.meta.env.VITE_IDX_API_URL as string | undefined)?.trim().replace(/\/+$/, '') ?? ''
 
@@ -45,7 +45,10 @@ async function getJson(url: string): Promise<unknown> {
   return body
 }
 
-export const fetchHistory = async (symbol: string) => parseHistory(await getJson(idxUrl(`/api/idx/history?symbol=${encodeURIComponent(symbol)}`)))
+export const fetchHistory = async (symbol: string) => {
+  const { name, bars } = parseHistory(await getJson(idxUrl(`/api/idx/history?symbol=${encodeURIComponent(symbol)}`)))
+  return { name, bars: dropUnclosedDaily(bars, 'idx') }
+}
 /** One year of 1-hour bars. */
 export const fetchHourly = async (symbol: string) => parseHistory(await getJson(idxUrl(`/api/idx/history1h?symbol=${encodeURIComponent(symbol)}`)), true).bars
 

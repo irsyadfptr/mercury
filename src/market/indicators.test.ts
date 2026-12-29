@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseHistory } from './idx'
-import { atr, checkSetup, ema, lowestLow, macd, sma, to4h, toMonthly, toWeekly, weeklyTrendSeries, type Bar } from './indicators'
+import { idxTickSize } from './idxLimits'
+import { atr, checkSetup, ema, lowestLow, macd, roundTo, sma, to4h, toMonthly, toWeekly, weeklyTrendSeries, type Bar } from './indicators'
 
 const bar = (time: string, close: number, extra: Partial<Bar> = {}): Bar => ({ time, open: close, high: close + 1, low: close - 1, close, volume: 1e6, ...extra })
 /** n weekday bars from Mon 2025-01-06 with closes from f(i). */
@@ -79,14 +80,15 @@ describe('checkSetup', () => {
     expect(Object.fromEntries(c.rules.map((r) => [r.id, r.pass]))).toEqual({ weeklyTrend: true, ma50over200: true, closeOverMa50: true, macdCross: true, liquidity: true })
     expect(c.score).toBe(5)
     expect(c.stop).toBeLessThan(c.close)
-    expect(c.entry - c.stop!).toBeLessThanOrEqual(3 * c.atr! + 1)
+    expect(c.entry - c.stop!).toBeLessThanOrEqual(3 * c.atr! + idxTickSize(c.entry))
     expect(c.target2).toBe(c.entry + 2 * c.risk!)
     expect(c.target3).toBe(c.entry + 3 * c.risk!)
   })
-  it('buy zone is MA50 to MA50 + 2 ATR; stop and targets are measured from the entry', () => {
+  it('buy zone is MA50 to MA50 + 2 ATR (rounded to IDX fraksi harga); stop and targets are measured from the entry', () => {
     // Steady rise: close sits well above MA50 → extended, entry capped at the zone top.
     const up = checkSetup(series(300, (i) => 1000 + i * 5, 1e7))!
-    expect(up.buyZone).toEqual({ low: Math.ceil(up.ma50!), high: Math.floor(up.ma50! + 2 * up.atr!) })
+    const s = idxTickSize(up.close)
+    expect(up.buyZone).toEqual({ low: roundTo(up.ma50!, s, 'ceil'), high: roundTo(up.ma50! + 2 * up.atr!, s, 'floor') })
     expect(up.zone).toBe('extended')
     expect(up.entry).toBe(up.buyZone!.high)
     expect(up.risk).toBe(up.entry - up.stop!)
@@ -102,7 +104,8 @@ describe('checkSetup', () => {
     expect(c.zone).toBe('none')
     expect(c.buyZone).toBeUndefined()
     // Still shown for reference ("not ideal"), but never the entry.
-    expect(c.refZone).toEqual({ low: Math.ceil(c.ma50!), high: Math.floor(c.ma50! + 2 * c.atr!) })
+    const s = idxTickSize(c.close)
+    expect(c.refZone).toEqual({ low: roundTo(c.ma50!, s, 'ceil'), high: roundTo(c.ma50! + 2 * c.atr!, s, 'floor') })
     expect(c.entry).toBe(c.close)
     expect(c.rules.find((r) => r.id === 'ma50over200')!.pass).toBe(false)
     expect(c.rules.find((r) => r.id === 'closeOverMa50')!.pass).toBe(false)

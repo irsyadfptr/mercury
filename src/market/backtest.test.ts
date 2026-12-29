@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { backtest, runTrade, summarize, TIME_STOP_BARS, type Trade } from './backtest'
+import { idxTickSize } from './idxLimits'
 import { checkSetup, IDX_RULES } from './indicators'
 import type { Bar } from './indicators'
 import { idxMood, moodSeries } from './mood'
@@ -109,7 +110,7 @@ describe('rules test options', () => {
     const wide = checkSetup(bars)!
     const tight = checkSetup(bars, { rules: { ...IDX_RULES, maxAtrStop: 0.5 } })!
     expect(tight.stop!).toBeGreaterThan(wide.stop!)
-    expect(tight.entry - tight.stop!).toBeLessThanOrEqual(0.5 * tight.atr! + 1)
+    expect(tight.entry - tight.stop!).toBeLessThanOrEqual(0.5 * tight.atr! + idxTickSize(tight.entry))
   })
 })
 
@@ -155,4 +156,12 @@ describe('idxMood', () => {
     expect(s.get(up[60].time)).toBeDefined() // breadth exists from bar 50
   })
   it('nothing to score → undefined', () => expect(idxMood([], [])).toBeUndefined())
+  it('flat index (stdev === 0) never produces NaN or disables Defensive red mood', () => {
+    const flat = series(260, () => 7000, 0)
+    const weak = series(260, (i) => 3000 - i * 5, 5)
+    const m = idxMood(flat, [weak])!
+    expect(Number.isFinite(m.score)).toBe(true)
+    expect(m.light).toBe('red')
+    for (const v of moodSeries(flat, [weak]).values()) expect(Number.isFinite(v)).toBe(true)
+  })
 })

@@ -434,7 +434,7 @@ function Result({
         </div>
       </div>
 
-      <ActionPlanBox plan={plan} price={price} supportLabel={`Support (MA${style.trendMa})`} />
+      <ActionPlanBox plan={plan} price={price} supportLabel={c.ema !== undefined ? 'Support (EMA20)' : `Support (MA${style.trendMa})`} />
 
       <ul className="flex flex-col gap-1">
         {c.rules.map((r) => (
