@@ -41,8 +41,13 @@ import { groupScan, rulePips, swingGroup } from '@/view/scanGroups'
 import { ShortView } from './ShortView'
 import { WatchButton } from '@/components/WatchButton'
 import { useWatchlist, withWatched } from '@/watchlist'
-import { idxIntelFacts, type IdxIntel } from '@/market/idxIntel'
+import { idxIntelFacts, upcomingActions, type IdxIntel } from '@/market/idxIntel'
+import { arbCheck } from '@/market/idxLimits'
+import { dailyVol, stopInNoise } from '@/market/expectedRange'
+import { rankMomentum, type MomentumRow } from '@/market/quant'
+import { quantFactLine } from '@/market/tradePlan'
 import { IdxIntelCard } from './IdxIntelCard'
+import { ActionPlanBox, ScannerPlaybook } from './PlaybookCard'
 import { QuantView } from './QuantView'
 
 const TIME_STOP_DAYS = 56 // ~8 weeks (NOTES.md)
@@ -329,13 +334,15 @@ function MarketView({ m: base }: { m: Market }) {
     showCheck()
   }
   const quantRows = useMemo(() => (scan && !scan.running ? scan.rows.filter(isResult) : []), [scan])
-  // Mood first (may you buy today?), then the setups, then the one you tapped; the rules test & quant ranker are research, so last.
+  const quantRanked = useMemo(() => rankMomentum(quantRows, m.id), [quantRows, m.id])
+  // Playbook + Mood first (may you buy today?), then the setups, then the one you tapped; quant & rules test below.
   return (
     <>
+      <ScannerPlaybook market={m.id} mood={mood} scanRows={quantRows} quantRows={quantRanked} onPick={pick} />
       <ScanLayout
         mood={<MoodCard m={m} mood={mood} running={!!scan?.running} />}
         scan={<ScanCard m={m} scan={scan} defensive={filter.defensive} onStart={() => void startScan()} onPick={pick} />}
-        check={<TickerCheck key={check.status === 'done' ? check.symbol : 'input'} m={m} load={check} onCheck={run} filter={filter} />}
+        check={<TickerCheck key={check.status === 'done' ? check.symbol : 'input'} m={m} load={check} onCheck={run} filter={filter} quantRanked={quantRanked} />}
       />
       <QuantView market={m.id} rows={quantRows} indexBars={scan?.index} listName={m.listName} onPick={pick} />
       <RulesTest m={m} scan={scan} />
@@ -494,7 +501,19 @@ function ErrorText({ m, error }: { m: Market; error: IdxError }) {
   )
 }
 
-function TickerCheck({ m, load, onCheck, filter }: { m: Market; load: Load; onCheck: (s: string) => Promise<void>; filter: MoodFilter }) {
+function TickerCheck({
+  m,
+  load,
+  onCheck,
+  filter,
+  quantRanked,
+}: {
+  m: Market
+  load: Load
+  onCheck: (s: string) => Promise<void>
+  filter: MoodFilter
+  quantRanked: readonly MomentumRow[]
+}) {
   const { t } = useI18n()
   const [symbol, setSymbol] = useState(load.status === 'done' ? load.symbol : m.example)
   const submit = (e: FormEvent) => {
@@ -520,12 +539,12 @@ function TickerCheck({ m, load, onCheck, filter }: { m: Market; load: Load; onCh
       </form>
       {load.status === 'idle' && <p className="text-sm text-text-muted">{t('scan.pickHint')}</p>}
       {load.status === 'error' && <ErrorText m={m} error={load.error} />}
-      {load.status === 'done' && <CheckResult m={m} r={load} filter={filter} />}
+      {load.status === 'done' && <CheckResult m={m} r={load} filter={filter} quantRanked={quantRanked} />}
     </Card>
   )
 }
 
-function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilter }) {
+function CheckResult({ m, r, filter, quantRanked }: { m: Market; r: Result; filter: MoodFilter; quantRanked: readonly MomentumRow[] }) {
   const f = useI18n()
   const { t, num, day } = f
   const price = (n: number | undefined) => (n === undefined ? '—' : m.price(f, n))
@@ -554,6 +573,22 @@ function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilte
   )
   const years = Math.round((Date.parse(last) - Date.parse(r.bars[0].time)) / (365.25 * 864e5))
   const [intel, setIntel] = useState<IdxIntel | null>(null)
+  const quantIdx = quantRanked.findIndex((x) => x.symbol === r.symbol)
+  const quantRow = quantIdx >= 0 ? quantRanked[quantIdx] : undefined
+  const sigma = useMemo(() => dailyVol(r.bars), [r.bars])
+  const planInput = useMemo(
+    () => ({
+      check: c,
+      defensive: filter.defensive,
+      quantRank: quantRow ? quantIdx + 1 : undefined,
+      quantTotal: quantRow ? quantRanked.length : undefined,
+      quantScore: quantRow?.score,
+      upcomingActionsCount: m.id === 'idx' && intel ? upcomingActions(intel, last).length : 0,
+      arbBeyond: m.id === 'idx' && c.stop !== undefined ? arbCheck(c.entry, c.stop, last).beyond : false,
+      stopTooTight: sigma !== undefined && c.stop !== undefined ? stopInNoise(c.entry, c.stop, sigma) : false,
+    }),
+    [c, filter.defensive, quantRow, quantIdx, quantRanked.length, m.id, intel, last, sigma],
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -574,6 +609,8 @@ function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilte
           </div>
         </div>
       </div>
+
+      <ActionPlanBox input={planInput} price={price} />
 
       {filter.defensive && c.zone !== 'none' && (
         <p role="status" className="rounded-md border border-down px-3 py-2 text-sm text-down">
@@ -639,6 +676,7 @@ function CheckResult({ m, r, filter }: { m: Market; r: Result; filter: MoodFilte
               ? t('bt.none')
               : `${t('bt.summary', { n: bt.trades.length, win: num(bt.winRate!), r: `${bt.avgR! >= 0 ? '+' : '−'}${num(Math.abs(bt.avgR!), 2)}` })}${bt.trades.length < MIN_TRADES ? ` ${t('bt.small')}` : ''}`
           }`,
+          ...(quantRow ? [quantFactLine(quantIdx + 1, quantRanked.length, quantRow)] : []),
           ...(m.id === 'idx' && intel ? idxIntelFacts(intel, last) : []),
         ]}
       />
